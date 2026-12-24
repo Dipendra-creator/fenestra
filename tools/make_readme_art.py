@@ -185,7 +185,7 @@ def sign_in():
 
 
 def apps():
-    w, h = 1280, 420
+    w, h = 1280, 580
     items = [
         ("explorer", "File Explorer", "SFTP", "Browse, open, rename, copy, move, delete,\nupload by drag and drop, download"),
         ("terminal", "Terminal", "PTY shell", "A real login shell, 256 colours, copy on\nselect, scroll back, resize with the window"),
@@ -193,6 +193,9 @@ def apps():
         ("settings", "Settings", "df · ip · dpkg · apt", "About, storage, network, installed apps,\naccounts, time, Ubuntu updates, themes"),
         ("notepad", "Notepad", "SFTP read/write", "Edit config files in place, Ctrl+S saves\nstraight to the server"),
         ("photos", "Photos", "SFTP read", "Open pictures that live on the server"),
+        ("store", "Store", "apt-cache · apt-get", "Find and install server software, with\nthe admin prompt when apt needs sudo"),
+        ("claude", "Claude", "Anthropic API + SSH", "Chat about your server; Claude reads,\nruns and edits only after you Allow"),
+        ("assistant", "Assistant", "claude -p over SSH", "Claude Code working on the server itself,\nasking you before each step"),
     ]
     parts = ""
     for i, (ic, name, how, what) in enumerate(items):
@@ -239,7 +242,72 @@ def architecture():
     write("architecture.svg", w, h, body)
 
 
+def ai():
+    w, h = 1280, 580
+    def node(x, y, wd, title, sub, ic):
+        return f'''
+<rect x="{x}" y="{y}" width="{wd}" height="92" rx="12" fill="{PANEL}" stroke="{STROKE}"/>
+{icon(ic, x + 18, y + 22, 48)}
+<text x="{x + 80}" y="{y + 42}" font-size="18" font-weight="600" fill="{TEXT}">{title}</text>
+<text x="{x + 80}" y="{y + 64}" font-size="13" fill="{MUTED}">{sub}</text>'''
+
+    def pill(text, color, path, begin, period, dur=1.0, width=None):
+        wd = width or len(text) * 7.2 + 26
+        return f'''
+<g opacity="0">
+  <rect x="{-wd / 2}" y="-14" width="{wd}" height="28" rx="14" fill="{color}"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">{text}</text>
+  <animateMotion path="{path}" dur="{dur}s" begin="{begin}s;{begin + period}s;{begin + 2 * period}s;{begin + 3 * period}s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="{dur}s" begin="{begin}s;{begin + period}s;{begin + 2 * period}s;{begin + 3 * period}s"/>
+</g>'''
+
+    def allow(x, y, begin, period):
+        times = ";".join(f"{begin + k * period}s" for k in range(4))
+        return f'''
+<g opacity="0" transform="translate({x} {y})">
+  <rect x="-92" y="-22" width="184" height="44" rx="8" fill="{CARD}" stroke="{ACCENT}"/>
+  <text x="-78" y="5" font-size="13" fill="{TEXT}">Allow this?</text>
+  <rect x="10" y="-13" width="72" height="26" rx="5" fill="{ACCENT}"/><text x="46" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">Allow</text>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1.6s" begin="{times}"/>
+</g>'''
+
+    period = 8
+    line = lambda x1, y1, x2, y2: f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{STROKE}" stroke-width="2" stroke-dasharray="6 6"><animate attributeName="stroke-dashoffset" values="12;0" dur="0.6s" repeatCount="indefinite"/></line>'
+    body = f'''
+<text x="40" y="52" font-size="24" font-weight="600" fill="{TEXT}">Two ways to hand work to Claude</text>
+<text x="40" y="78" font-size="15" fill="{MUTED}">Both ask you before anything changes. Fenestra never writes your API key to the server.</text>
+
+<text x="40" y="128" font-size="15" font-weight="600" fill="{ACCENT}">The Claude app</text>
+<text x="190" y="128" font-size="13" fill="{FAINT}">Claude thinks in the Anthropic API; Fenestra runs its tools over SSH</text>
+{node(40, 148, 300, "Anthropic API", "Claude Opus 5.6", "claude")}
+{node(490, 148, 300, "Fenestra", "on your computer, holds your key", "logo")}
+{node(940, 148, 300, "Your server", "runs only what you allow", "server")}
+{line(340, 194, 490, 194)}
+{line(790, 194, 940, 194)}
+{pill("run df -h /", AMBER, "M360 180 L470 180", 0.0, period)}
+{allow(640, 280, 1.0, period)}
+{pill("df -h /", ACCENT, "M810 180 L920 180", 2.6, period)}
+{pill("78% used", GREEN, "M920 210 L810 210", 3.6, period)}
+{pill("78% used", GREEN, "M470 210 L360 210", 4.6, period)}
+{pill("Your disk is 78% full…", PURPLE, "M640 300 L640 300", 5.6, period, dur=2.0, width=190)}
+
+<text x="40" y="378" font-size="15" font-weight="600" fill="{ACCENT}">The assistant</text>
+<text x="170" y="378" font-size="13" fill="{FAINT}">Claude Code runs on the server; Fenestra is its window and its Allow button</text>
+{node(40, 398, 300, "Fenestra", "the assistant panel", "assistant")}
+{node(490, 398, 300, "Claude Code", "on your server, as your user", "terminal")}
+{node(940, 398, 300, "Anthropic", "your Claude account or key", "claude")}
+{line(340, 444, 490, 444)}
+{line(790, 444, 940, 444)}
+{pill("clean up old logs", ACCENT, "M360 430 L470 430", 0.4, period)}
+{pill("thinking", PURPLE, "M810 430 L920 430", 1.4, period)}
+{pill("can I run journalctl --vacuum?", AMBER, "M470 460 L360 460", 2.6, period, width=230)}
+{allow(190, 530, 3.6, period)}
+{pill("freed 1.2 GB", GREEN, "M360 430 L470 430", 5.4, period)}
+'''
+    write("ai.svg", w, h, body)
+
+
 if __name__ == "__main__":
+    ai()
     banner()
     how_it_works()
     sign_in()

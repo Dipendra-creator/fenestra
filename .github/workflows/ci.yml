@@ -43,12 +43,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev
+            libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libdbus-1-dev
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
 
   # The engine against a real Ubuntu SSH server: host keys, key and password
-  # sign-in, commands, SFTP and an interactive shell.
+  # sign-in, commands, SFTP, an interactive shell, archives, the recycle bin,
+  # the sudo password prompt and the Claude Code protocol (with a stand-in).
   live-server:
     runs-on: ubuntu-latest
     steps:
@@ -58,8 +59,12 @@ jobs:
       - name: Start an SSH server on port 2222
         run: |
           sudo apt-get update
-          sudo apt-get install -y openssh-server
-          sudo useradd -m -s /bin/bash fenestra
+          sudo apt-get install -y openssh-server zip unzip 7zip
+          sudo useradd -m -s /bin/bash -G sudo fenestra
+          # A stand-in for Claude Code, so the assistant's protocol is tested
+          # without an account.
+          sudo install -D -m 755 tools/fake-claude.py /home/fenestra/.local/bin/claude
+          sudo chown -R fenestra:fenestra /home/fenestra/.local
           # A fresh random password for this run only.
           PW="$(openssl rand -hex 16)"
           echo "::add-mask::$PW"
@@ -78,4 +83,6 @@ jobs:
           FENESTRA_TEST_HOST: 127.0.0.1
           FENESTRA_TEST_PORT: "2222"
           FENESTRA_TEST_USER: fenestra
+          FENESTRA_TEST_SUDO: "1"
+          FENESTRA_TEST_FAKE_CLAUDE: "1"
         run: FENESTRA_TEST_KEY="$RUNNER_TEMP/id_ed25519" cargo test -p fenestra-core --test live_server -- --nocapture

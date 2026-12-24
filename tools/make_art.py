@@ -122,6 +122,37 @@ ICON_SVG = {
     "run": f'''<defs>{grad("xb", "#ffd24d", "#f59e0b", 0, 0, 1, 1)}</defs>
 <rect x="5" y="5" width="54" height="54" rx="12" fill="url(#xb)"/><path d="M24 18l20 14-20 14z" fill="#fff"/>''',
     # File list icons.
+    # Recycle bin: a ribbed bin, with papers in it when full.
+    "recycle-empty": f'''<defs>{grad("re", "#dfe7f2", "#a9b8cc")}{grad("rl", "#f2f6fb", "#c6d2e2")}</defs>
+<path d="M14 20h36l-3.5 34a4 4 0 0 1-4 3.6H21.5a4 4 0 0 1-4-3.6z" fill="url(#re)" stroke="#8798b0" stroke-width="1.5"/>
+<rect x="11" y="14" width="42" height="8" rx="3" fill="url(#rl)" stroke="#8798b0" stroke-width="1.5"/>
+<path d="M25 27l1 24M32 27v24M39 27l-1 24" stroke="#8798b0" stroke-width="2" stroke-linecap="round" opacity=".7"/>''',
+    "recycle-full": f'''<defs>{grad("rf", "#dfe7f2", "#a9b8cc")}{grad("rg", "#f2f6fb", "#c6d2e2")}</defs>
+<path d="M18 18l12-10 6 9z" fill="#ffffff" stroke="#b9c2cf" stroke-width="1.2"/>
+<path d="M30 16l14-6 2 10z" fill="#fff4c2" stroke="#e3c46f" stroke-width="1.2"/>
+<path d="M22 19l4-9 10 3-2 7z" fill="#cfe6ff" stroke="#7aaee8" stroke-width="1.2"/>
+<path d="M14 20h36l-3.5 34a4 4 0 0 1-4 3.6H21.5a4 4 0 0 1-4-3.6z" fill="url(#rf)" stroke="#8798b0" stroke-width="1.5"/>
+<rect x="11" y="18" width="42" height="7" rx="3" fill="url(#rg)" stroke="#8798b0" stroke-width="1.5"/>
+<path d="M25 30l1 21M32 30v21M39 30l-1 21" stroke="#8798b0" stroke-width="2" stroke-linecap="round" opacity=".7"/>''',
+    # A folder with a zipper: a zip or other archive, browsable like a folder.
+    "file-zip": f'''<defs>{FOLDER}</defs>{FOLDER_BODY}
+<rect x="29" y="20" width="6" height="36" fill="#c98a3a"/>''' + "".join(f'<rect x="{29 if i % 2 else 32}" y="{22 + i * 4.4:.1f}" width="3" height="2.6" fill="#fff2c4"/>' for i in range(6)) + '<rect x="27" y="47" width="10" height="9" rx="2" fill="#9a6524"/><rect x="30" y="50" width="4" height="3" rx="1" fill="#f3d19c"/>',
+    # Store: a shopping bag with a box on it.
+    "store": f'''<defs>{grad("sg", "#5aa9ff", "#2f62e8", 0, 0, 1, 1)}</defs>
+<path d="M22 18a10 10 0 0 1 20 0" fill="none" stroke="#2f62e8" stroke-width="4" stroke-linecap="round"/>
+<path d="M10 18h44l-3 36a5 5 0 0 1-5 4.6H18a5 5 0 0 1-5-4.6z" fill="url(#sg)"/>
+<path d="M32 27l11 5v12l-11 5-11-5V32z" fill="#ffffff" opacity=".95"/>
+<path d="M21 32l11 5 11-5M32 37v12" fill="none" stroke="#2f62e8" stroke-width="1.6" stroke-linejoin="round"/>''',
+    # Claude app: a warm chat bubble with a four-point spark.
+    "claude": f'''<defs>{grad("cg", "#f0a37f", "#d4683f", 0, 0, 1, 1)}</defs>
+<path d="M8 14a8 8 0 0 1 8-8h32a8 8 0 0 1 8 8v24a8 8 0 0 1-8 8H28l-11 10v-10h-1a8 8 0 0 1-8-8z" fill="url(#cg)"/>
+<path d="M32 13c1.3 6.6 3.4 8.7 10 10-6.6 1.3-8.7 3.4-10 10-1.3-6.6-3.4-8.7-10-10 6.6-1.3 8.7-3.4 10-10z" fill="#fff8f2"/>''',
+    # Assistant: glowing rings around a bright core, a heads-up display feel.
+    "assistant": f'''<defs><radialGradient id="ag" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#e9fdff"/><stop offset=".35" stop-color="#5ff1ff"/><stop offset="1" stop-color="#0a6d8c"/></radialGradient>{grad("ab2", "#122334", "#05090f", 0, 0, 1, 1)}</defs>
+<circle cx="32" cy="32" r="28" fill="url(#ab2)"/>
+<circle cx="32" cy="32" r="22" fill="none" stroke="#38d9f5" stroke-width="2" stroke-dasharray="10 4" opacity=".9"/>
+<circle cx="32" cy="32" r="16" fill="none" stroke="#7ff3ff" stroke-width="3" stroke-dasharray="20 5"/>
+<circle cx="32" cy="32" r="9" fill="url(#ag)"/>''',
     "file": page(""),
     "file-text": page('<rect x="18" y="26" width="26" height="3" rx="1.5" fill="#8f9bb0"/><rect x="18" y="33" width="26" height="3" rx="1.5" fill="#8f9bb0"/><rect x="18" y="40" width="26" height="3" rx="1.5" fill="#8f9bb0"/><rect x="18" y="47" width="16" height="3" rx="1.5" fill="#8f9bb0"/>'),
     "file-code": page('<path d="M25 30l-7 7 7 7M37 30l7 7-7 7" fill="none" stroke="#7c4dff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M33 27l-4 20" stroke="#b39dff" stroke-width="3" stroke-linecap="round"/>'),
@@ -183,10 +214,22 @@ def render_wallpapers():
     for name, im in walls.items():
         im.save(os.path.join(WALLS, f"{name}.jpg"), quality=86, optimize=True, progressive=True)
         im.resize((320, 180), Image.LANCZOS).save(os.path.join(WALLS, f"{name}-thumb.jpg"), quality=85)
+    render_blurs()
+
+
+def render_blurs():
+    """Small, heavily blurred copies of each wallpaper. Start, the taskbar and
+    the flyouts draw the part under them, for a frosted-glass look."""
+    for name in ("ribbons-dark", "ribbons-light", "dusk"):
+        im = Image.open(os.path.join(WALLS, f"{name}.jpg")).convert("RGB")
+        small = im.resize((480, 270), Image.LANCZOS).filter(ImageFilter.GaussianBlur(18))
+        small.save(os.path.join(WALLS, f"{name}-blur.jpg"), quality=88)
 
 
 if __name__ == "__main__":
     render_icons()
-    if "--icons-only" not in sys.argv:
+    if "--blurs-only" in sys.argv:
+        render_blurs()
+    elif "--icons-only" not in sys.argv:
         render_wallpapers()
     print("done")

@@ -12,7 +12,7 @@
 
 <p align="center">
   <b>Connect to any Ubuntu server and use it like a Windows 11 PC.</b><br>
-  Taskbar, Start, File Explorer, Terminal, Task Manager, Settings and Notepad, all drawn on your computer.<br>
+  Taskbar, Start, File Explorer, Terminal, Task Manager, Settings, a Store and Claude, all drawn on your computer.<br>
   The server only runs the commands Fenestra asks for, over one SSH connection. Nothing to install on it.
 </p>
 
@@ -20,6 +20,7 @@
   <a href="#install"><b>Install</b></a> ·
   <a href="#how-it-works"><b>How it works</b></a> ·
   <a href="#the-apps"><b>The apps</b></a> ·
+  <a href="#claude-on-your-server"><b>Claude</b></a> ·
   <a href="#security"><b>Security</b></a> ·
   <a href="#keyboard"><b>Keyboard</b></a> ·
   <a href="#build-from-source"><b>Build</b></a> ·
@@ -41,6 +42,7 @@ Fenestra turns that around:
 
 - **It feels like Windows 11.** A real desktop: windows you drag, resize, snap to the sides and maximize, a centered taskbar, Start with search, Quick Settings, a calendar, right-click menus and notifications. Icons and wallpapers are Fenestra's own.
 - **Your computer does the drawing.** Every pixel is rendered locally by [GPUI](https://gpui.rs), the GPU-accelerated UI framework behind the Zed editor, like [Ricochet](https://github.com/Dipendra-creator/ricochet), [Dockyard](https://github.com/Dipendra-creator/dockyard) and [RetroHub](https://github.com/Dipendra-creator/retrohub).
+- **Claude is built in.** Ask the Claude app about your server, or hand a job to the assistant, which runs Claude Code on the server. Nothing changes until you press Allow.
 - **The server just answers.** File lists come over SFTP, Task Manager reads `ps` and `/proc`, Terminal is a normal SSH shell. No agent, no panel, no open ports beyond SSH.
 
 ## Install
@@ -79,7 +81,7 @@ Then sign in to your server with the same user and SSH key you use with `ssh`.
 ## The apps
 
 <p align="center">
-  <img src="docs/media/apps.svg" alt="The six apps and what each one asks the server for" width="100%">
+  <img src="docs/media/apps.svg" alt="The nine apps and what each one asks the server for" width="100%">
 </p>
 
 <table>
@@ -88,9 +90,20 @@ Then sign in to your server with the same user and SSH key you use with `ssh`.
     <td width="50%"><img src="docs/media/taskmgr.jpg" alt="Task Manager's Performance page with a live CPU graph and per-core graphs"></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/media/settings-light.jpg" alt="Settings in light mode, on the Personalization page, with wallpapers and accent colors"></td>
+    <td width="50%"><img src="docs/media/store.jpg" alt="The Store with shelves of web servers and databases, each with a Get button"></td>
+    <td width="50%"><img src="docs/media/uac.jpg" alt="An administrator prompt asking for the sudo password before installing ncdu"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/media/settings-light.jpg" alt="Settings in light mode, on the Personalization page, with wallpapers and accent colors"></td>
+    <td width="50%"><img src="docs/media/snap.jpg" alt="A Terminal window snapped to the left half of the screen"></td>
   </tr>
 </table>
+
+### The desktop
+- Frosted Start menu, taskbar, Quick Settings and calendar, and windows that fade in as they open.
+- Hover a window's maximize button for snap layouts, or drag it to an edge. Switch windows with Alt+Page Down.
+- A Recycle Bin on the desktop, your `~/Desktop` files beside it, and a notification center above the calendar.
+- When something needs sudo, an administrator prompt asks for the password once. Fenestra keeps it in memory until you sign out.
 
 ### File Explorer
 - Tabs-style title bar, back, forward, up, breadcrumbs you can click or type a path into, and a search box.
@@ -98,6 +111,8 @@ Then sign in to your server with the same user and SSH key you use with `ssh`.
 - New folder, new file, cut, copy, paste, rename in place (F2), delete with a confirmation, properties.
 - Drag files from your computer onto the window to upload them; download files to your Downloads folder.
 - Open in Terminal, open in Notepad, copy path. Hidden files are one switch away.
+- **Archives:** open zip, 7z, rar, tar, tar.gz, tar.bz2, tar.xz and tar.zst like folders. Open a file inside, copy items out, or Extract all. Select files and Compress to ZIP, 7z or tar.gz. Fenestra uses the server's own `zip`, `7z`, `unrar` and `tar`, and offers to install one that's missing.
+- **Recycle Bin:** Delete moves things to the bin (the same one Ubuntu's desktop uses), Shift+Delete removes them for good. Restore puts them back where they were.
 
 ### Terminal
 - A real login shell on a pseudo-terminal: full-screen programs like `top`, `vim` and `nano`, and colors, work.
@@ -116,16 +131,52 @@ Then sign in to your server with the same user and SSH key you use with `ssh`.
 - **Ubuntu Update:** see what can be upgraded and install it in Terminal, so you see every step.
 - **Personalization:** light or dark mode, eight accent colors, three wallpapers, transparency.
 
+### Store
+Shelves of useful server software (web servers, databases, developer tools, security, handy tools) and search over
+everything in Ubuntu's package lists. Get and Remove use apt through the administrator prompt.
+
 ### Notepad and Photos
 Open config files, edit them and press Ctrl+S to save straight to the server. Line endings and UTF-8 are kept.
 Photos opens pictures that live on the server.
+
+## Claude on your server
+
+<p align="center">
+  <img src="docs/media/ai.svg" alt="The Claude app talks to the Anthropic API from your computer and runs its tools over SSH after you allow them; the assistant runs Claude Code on the server and asks you before each step" width="100%">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/claude.jpg" alt="The Claude app with suggestions like How is my server doing and Find big files in my home folder"></td>
+    <td width="50%"><img src="docs/media/assistant.jpg" alt="The assistant panel on the right of the desktop, asking to run df -h and then answering"></td>
+  </tr>
+</table>
+
+### The Claude app
+Chat with Claude about the server you're signed in to. It can list and read files, search them, check health,
+processes, services and logs, and open File Explorer, Terminal or Task Manager for you. Running a command, writing a
+file or starting and stopping a service shows you exactly what it wants to do, and waits for **Allow**.
+
+- It uses your own Anthropic API key. Create one in the [Claude Console](https://platform.claude.com/), paste it once, and Fenestra keeps it in your computer's secret store (Keychain, Windows Credential Manager or Secret Service) or only in memory if you prefer.
+- The key goes from your computer to Anthropic and nowhere else. It is never sent to your server.
+- Pick Claude Opus 5.6 (the default), Sonnet 5.6 or Haiku 5.5. Opus 5.6 needs an Anthropic organization with 30-day data retention; under zero data retention, pick Sonnet or Haiku.
+
+### The assistant
+Press **Ctrl+Space** or the ring on the taskbar. A panel opens on the right and runs
+[Claude Code](https://code.claude.com/) on the server, in your home folder (change it in Settings), as your user.
+Tell it what you want done; it does the work on the server and asks you before each step that needs permission.
+
+- If Claude Code isn't on the server, the panel offers to install it with Anthropic's installer, for your user only.
+- Sign in once with your Claude account (the panel opens Terminal for it), or let it use your API key from the Claude app. That key is handed to Claude Code in memory and never written to the server's disk.
+- It's called **Atlas** until you give it another name in Settings > AI assistant.
 
 ## Security
 
 - **Host keys are checked.** The first time you connect, Fenestra shows the server's SHA256 fingerprint and asks before trusting it. If the key ever changes, Fenestra stops instead of connecting.
 - **Secrets stay in memory.** Passwords and key passphrases are used for the one connect call and never written to disk. Saved servers keep only the address, port, user and key path.
 - **SSH keys first.** Key sign-in is the default; password sign-in is there for servers that need it.
-- **Admin tasks use `sudo -n`.** If sudo needs a password, Fenestra says so instead of waiting, and you can run the command in Terminal.
+- **Admin tasks ask first.** Fenestra tries `sudo -n`; if sudo wants a password, an administrator prompt asks for it, checks it with `sudo -v`, and keeps it in memory only, never on disk. Root needs no prompt.
+- **Claude asks too.** Every command, file write and service change from the Claude app or the assistant waits for your Allow. Your API key lives in your computer's secret store or in memory.
 - **Careful deletes.** Fenestra refuses to delete `/`, `/etc`, `/usr` and the other folders the system needs, and every delete asks first.
 - **No shell tricks.** Paths are quoted before they reach a command, service names are checked, and files move over SFTP.
 
@@ -137,12 +188,15 @@ Photos opens pictures that live on the server.
 | Ctrl+Shift+Esc | Task Manager |
 | Ctrl+Alt+T | New Terminal |
 | Ctrl+Alt+E | New File Explorer |
+| Ctrl+Space | Open or close the assistant |
+| Alt+Page Down, Alt+Page Up | Switch windows (Alt+Tab and Ctrl+Alt+Tab too, where your computer doesn't keep them for itself) |
 | Alt+F4 | Close the active window |
 | F11 | Full screen |
-| F2, Delete, Ctrl+C/X/V, Ctrl+A, Backspace | Rename, delete, copy, cut, paste, select all, go up (File Explorer) |
+| F2, Delete, Shift+Delete, Ctrl+C/X/V, Ctrl+A, Backspace | Rename, move to the Recycle Bin, delete for good, copy, cut, paste, select all, go up (File Explorer) |
 | Ctrl+S | Save (Notepad) |
 
-Drag a window to the top edge to maximize it, or to the left or right edge to fill that half.
+Drag a window to the top edge to maximize it, or to the left or right edge to fill that half. Hover the maximize
+button for more layouts.
 
 ## Build from source
 
@@ -150,7 +204,7 @@ You need Rust (stable) and, on Linux, the usual GPUI libraries:
 
 ```bash
 sudo apt-get install -y pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-  libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev
+  libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libdbus-1-dev
 cargo run --release -p fenestra-app
 ```
 
@@ -162,14 +216,19 @@ FENESTRA_TEST_HOST=127.0.0.1 FENESTRA_TEST_PORT=22 FENESTRA_TEST_USER=$USER \
   FENESTRA_TEST_KEY=~/.ssh/id_ed25519 cargo test -p fenestra-core --test live_server
 ```
 
+Add `FENESTRA_TEST_PASSWORD=… FENESTRA_TEST_SUDO=1` to test the administrator prompt with a sudo user, and
+`FENESTRA_TEST_FAKE_CLAUDE=1` after copying `tools/fake-claude.py` to the test user's `~/.local/bin/claude` to test
+the assistant's protocol without an account. CI runs both.
+
 The icons, wallpapers and README diagrams are made by `tools/make_art.py` and `tools/make_readme_art.py`.
 
 ## Project layout
 
 ```
-crates/fenestra-core   The engine: SSH, SFTP, shells, host keys, parsers, terminal state. No UI code.
+crates/fenestra-core   The engine: SSH, SFTP, shells, host keys, parsers, terminal state, archives, the
+                       Recycle Bin, apt, the Claude agent and the Claude Code protocol. No UI code.
 crates/fenestra-app    The GPUI desktop: sign-in, windows, taskbar, Start and the apps.
-tools/                 Scripts that draw the art.
+tools/                 Scripts that draw the art, and a Claude Code stand-in for tests.
 ```
 
 <p align="center">
@@ -182,7 +241,8 @@ phones yet; the plan for that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#
 ## Not affiliated with Microsoft
 
 Fenestra looks and feels like Windows 11 on purpose, but it is not made by or connected to Microsoft. It ships no
-Microsoft logos, icons or wallpapers; its art is its own. On Windows it uses the system's own UI font.
+Microsoft logos, icons or wallpapers; its art is its own. On Windows it uses the system's own UI font. Claude and
+Claude Code are Anthropic's; Fenestra talks to them with your own account or key.
 
 ## License
 

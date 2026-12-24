@@ -13,6 +13,10 @@ code, so more than one front end can use it.
 | `terminal` | The terminal's screen state (`vt100`): feed bytes, resize, scroll back, take a snapshot of cells to draw. |
 | `store` | Saved servers, trusted host keys and settings as JSON in the user's config folder. No secrets. |
 | `paths`, `quote` | POSIX path helpers, the list of folders that may never be deleted, and shell quoting. |
+| `archive` | Archive formats, the commands that list, extract and create them with the server's own tools, parsers for their listings, and the folder tree inside an archive. |
+| `extras` | The Recycle Bin (freedesktop Trash), archive actions on a `Server`, and the Store's apt queries. |
+| `ai` | The Claude app's agent: the Messages API through the official `anthropic` crate, eleven tools that run over SSH, and an approval step for anything that changes the server. |
+| `claude_code` | Finds or installs Claude Code on the server and drives `claude -p` in stream-JSON mode over an SSH channel, answering its permission requests. |
 | `Engine` | A small Tokio runtime. A front end hands it a future and awaits the answer on its own executor. |
 
 ### Host keys
@@ -21,6 +25,22 @@ code, so more than one front end can use it.
 
 - None saved and `accept_new_host` is false: the connection stops with `UnknownHost { fingerprint }`. The app shows the fingerprint and connects again with `accept_new_host` only after the person says yes.
 - Saved and different: `HostKeyChanged { expected, got }`. The app stops. The person can forget the old key, after which the first-time check runs again.
+
+### Admin commands
+
+`Session::exec_admin` runs as root directly, with `sudo -n` when no password is needed, or with `sudo -S` and the
+password on stdin once the person has typed it into the administrator prompt. A wrong or missing password comes back
+as a typed error (`SudoPasswordNeeded`, `SudoPasswordWrong`) so the app can ask again. The password lives in memory
+only.
+
+### Claude
+
+- The Claude app's `Agent` keeps the conversation and calls the Messages API with adaptive thinking and server-side
+  fallbacks. Read-only tools run at once; `run_command`, `write_file` and `service_action` send an `Approve` event
+  and wait on a oneshot channel for the person's answer.
+- The assistant starts `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`
+  on the server. Each `can_use_tool` control request becomes a card with Allow and Don't allow, and the answer goes
+  back as a control response. An API key, when used, is sent as the first line of stdin, never on the command line.
 
 ### Commands
 

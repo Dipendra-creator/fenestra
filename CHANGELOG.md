@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- Claude app: chat with Claude about your server with your own API key, kept in the system's secret store. It reads files, logs and health on its own, and runs commands, writes files and changes services only after you Allow. Opus 5.6, Sonnet 5.6 or Haiku 5.5.
+- Assistant (Ctrl+Space): a panel that runs Claude Code on the server over SSH and asks you before each step. Installs Claude Code for your user if it's missing. Name it in Settings (Atlas by default).
+- Archives in File Explorer: browse zip, 7z, rar and tar files like folders, open or copy items out, Extract all, Compress to ZIP, 7z or tar.gz, and install a missing tool.
+- Recycle Bin, shared with Ubuntu's desktop: Delete moves there, Shift+Delete removes for good, Restore puts things back.
+- Store: shelves of server software and search over Ubuntu's package lists, with Get and Remove.
+- Administrator prompt for sudo, with the password kept in memory only. Services, updates, renaming, power and End task use it.
+- Desktop: frosted Start, taskbar and flyouts; window open animations; snap layouts on the maximize button; a window switcher (Alt+Page Down); a notification center; your ~/Desktop files on the desktop; New folder and New text document.
+- File Explorer: friendlier navigation pane (This server, readable drive names).
+- Settings: install updates in the app; AI assistant page.
+
 ## 0.1.0
 
 First version.
