@@ -231,10 +231,29 @@ pub struct SudoPasswordWrong;
 fn needs_password(stderr: &str) -> bool {
     let s = stderr.to_lowercase();
     s.contains("a password is required")
+        || s.contains("interactive authentication is required")
         || s.contains("a terminal is required")
         || s.contains("no password was provided")
         || s.contains("incorrect password")
         || s.contains("sorry, try again")
+}
+
+#[cfg(test)]
+mod sudo_tests {
+    use super::needs_password;
+
+    #[test]
+    fn knows_when_sudo_wants_a_password() {
+        // Classic sudo, sudo 1.9.15+ and sudo-rs word it differently.
+        assert!(needs_password("sudo: a password is required\n"));
+        assert!(needs_password(
+            "sudo: interactive authentication is required\n"
+        ));
+        assert!(needs_password(
+            "sudo: a terminal is required to read the password"
+        ));
+        assert!(!needs_password("sudo: unknown user: nobody2"));
+    }
 }
 
 impl Session {
