@@ -39,6 +39,81 @@ pub async fn detect(session: &Session) -> anyhow::Result<Option<Installed>> {
     Ok(parse_detect(&out.stdout))
 }
 
+/// Whether Claude Code on the server is signed in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Auth {
+    SignedIn,
+    SignedOut,
+    /// This Claude Code is too old to say (no `claude auth status`).
+    Unknown,
+}
+
+/// Reads `claude auth status --json`. Only the yes/no is kept; no token is
+/// ever read.
+pub fn parse_auth(text: &str) -> Auth {
+    let start = text.find('{');
+    let Some(v) = start.and_then(|i| serde_json::from_str::<Value>(&text[i..]).ok()) else {
+        return Auth::Unknown;
+    };
+    match v.get("loggedIn").and_then(Value::as_bool) {
+        Some(true) => Auth::SignedIn,
+        Some(false) => Auth::SignedOut,
+        None => Auth::Unknown,
+    }
+}
+
+/// Asks Claude Code on the server whether it's signed in.
+pub async fn auth_status(session: &Session, claude: &str) -> anyhow::Result<Auth> {
+    let out = session
+        .exec(&format!(
+            "{} auth status --json 2>/dev/null",
+            sh_quote(claude)
+        ))
+        .await?;
+    Ok(parse_auth(&out.stdout))
+}
+
+/// Claude Code on the server, as far as the apps need to know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Missing,
+    Installed { found: Installed, auth: Auth },
+}
+
+impl Status {
+    /// The program's path, when it can be used now.
+    pub fn ready(&self) -> Option<&str> {
+        match self {
+            Status::Installed { found, auth } if *auth != Auth::SignedOut => Some(&found.path),
+            _ => None,
+        }
+    }
+}
+
+/// Finds Claude Code and whether it's signed in.
+pub async fn status(session: &Session) -> anyhow::Result<Status> {
+    Ok(match detect(session).await? {
+        None => Status::Missing,
+        Some(found) => {
+            let auth = auth_status(session, &found.path)
+                .await
+                .unwrap_or(Auth::Unknown);
+            Status::Installed { found, auth }
+        }
+    })
+}
+
+/// Whether Claude Code's words mean it isn't signed in.
+pub fn looks_signed_out(text: &str) -> bool {
+    let l = text.to_lowercase();
+    l.contains("not logged in")
+        || l.contains("/login")
+        || l.contains("please log in")
+        || l.contains("invalid api key")
+        || l.contains("oauth token has expired")
+        || l.contains("authentication_error")
+}
+
 pub async fn install(session: &Session) -> anyhow::Result<()> {
     session.exec(INSTALL_COMMAND).await?.into_result()?;
     Ok(())
@@ -58,7 +133,22 @@ pub struct StartOptions {
     pub api_key: Option<String>,
     /// Extra instructions added to Claude Code's own.
     pub append_system: Option<String>,
+    /// Tools Fenestra itself offers, as an in-process MCP server named
+    /// `fenestra` (Claude Code sees them as `mcp__fenestra__<name>`). Calls
+    /// come back as [`CcEvent::Mcp`].
+    pub tools: Vec<McpTool>,
 }
+
+/// A tool Fenestra offers Claude Code.
+#[derive(Clone, Debug)]
+pub struct McpTool {
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+}
+
+/// The prefix Claude Code puts on Fenestra's tools.
+pub const MCP_PREFIX: &str = "mcp__fenestra__";
 
 /// The command line that starts Claude Code for Fenestra.
 pub fn start_command(claude: &str, o: &StartOptions) -> String {
@@ -84,6 +174,11 @@ pub fn start_command(claude: &str, o: &StartOptions) -> String {
     if let Some(s) = &o.append_system {
         args.push("--append-system-prompt".into());
         args.push(sh_quote(s));
+    }
+    if !o.tools.is_empty() {
+        let cfg = json!({"mcpServers": {"fenestra": {"type": "sdk", "name": "fenestra"}}});
+        args.push("--mcp-config".into());
+        args.push(sh_quote(&cfg.to_string()));
     }
     let run = format!("cd {} && exec {}", sh_quote(&o.dir), args.join(" "));
     if o.api_key.is_some() {
@@ -124,6 +219,12 @@ pub enum CcEvent {
         title: String,
         detail: String,
         input: Value,
+    },
+    /// A message for Fenestra's own MCP server. Answer it with
+    /// [`CcSession::mcp`].
+    Mcp {
+        request_id: String,
+        message: Value,
     },
     /// A turn ended.
     Finished {
@@ -274,6 +375,12 @@ pub fn parse_line(line: &str) -> Vec<CcEvent> {
         }],
         "control_request" => {
             let req = v.get("request").cloned().unwrap_or(Value::Null);
+            if req.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
+                return vec![CcEvent::Mcp {
+                    request_id: s("request_id"),
+                    message: req.get("message").cloned().unwrap_or(Value::Null),
+                }];
+            }
             if req.get("subtype").and_then(Value::as_str) == Some("can_use_tool") {
                 let tool = req
                     .get("tool_name")
@@ -301,6 +408,16 @@ pub fn parse_line(line: &str) -> Vec<CcEvent> {
 pub struct CcSession {
     proc: Spawned,
     next_request: u64,
+    tools: Vec<McpTool>,
+}
+
+/// A call to one of Fenestra's tools that the caller should run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpCall {
+    pub request_id: String,
+    pub id: Value,
+    pub name: String,
+    pub input: Value,
 }
 
 impl CcSession {
@@ -356,6 +473,7 @@ impl CcSession {
         let mut s = CcSession {
             proc,
             next_request: 1,
+            tools: opts.tools.clone(),
         };
         s.send_json(&json!({
             "type": "control_request",
@@ -369,6 +487,72 @@ impl CcSession {
         let mut line = v.to_string();
         line.push('\n');
         self.proc.send(line.into_bytes())
+    }
+
+    /// Answers a message for Fenestra's MCP server. The handshake and the
+    /// tool list are answered here; a tool call is returned for the caller
+    /// to run and answer with [`CcSession::mcp_result`].
+    pub fn mcp(&mut self, request_id: &str, message: &Value) -> Option<McpCall> {
+        let id = message.get("id").cloned();
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": message.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2024-11-05")),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fenestra", "version": env!("CARGO_PKG_VERSION")}
+            }),
+            "tools/list" => json!({
+                "tools": self.tools.iter().map(|t| json!({
+                    "name": t.name, "description": t.description, "inputSchema": t.schema
+                })).collect::<Vec<_>>()
+            }),
+            "tools/call" => {
+                if let Some(id) = id {
+                    return Some(McpCall {
+                        request_id: request_id.to_string(),
+                        id,
+                        name: message
+                            .pointer("/params/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        input: message
+                            .pointer("/params/arguments")
+                            .cloned()
+                            .unwrap_or(json!({})),
+                    });
+                }
+                json!({})
+            }
+            _ => json!({}),
+        };
+        let mut resp = json!({"jsonrpc": "2.0", "result": result});
+        if let Some(id) = id {
+            resp["id"] = id;
+        }
+        self.mcp_respond(request_id, resp);
+        None
+    }
+
+    /// Sends back what one of Fenestra's tools returned.
+    pub fn mcp_result(&mut self, call: &McpCall, text: &str, is_error: bool) {
+        let resp = json!({
+            "jsonrpc": "2.0",
+            "id": call.id,
+            "result": {"content": [{"type": "text", "text": text}], "isError": is_error}
+        });
+        self.mcp_respond(&call.request_id, resp);
+    }
+
+    fn mcp_respond(&mut self, request_id: &str, resp: Value) {
+        self.send_json(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request_id,
+                "response": {"mcp_response": resp}
+            }
+        }));
     }
 
     /// Sends a message from the person.

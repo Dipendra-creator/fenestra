@@ -1,10 +1,10 @@
 //! The assistant: a heads-up panel on the right of the desktop that you can
 //! talk to.
 //!
-//! With an Anthropic API key it has its own Claude brain: it controls the
-//! whole desktop (apps, windows, the look), looks after the server, notices
-//! how you sound, and hands bigger jobs to Claude Code on the server.
-//! Without a key it is Claude Code on the server, as before.
+//! It thinks through Claude Code on the server, signed in there with the
+//! person's own Claude account, or through the Anthropic API when they've
+//! added a key. Either way it controls the whole desktop (apps, windows, the
+//! look), looks after the server, and notices how they sound.
 //!
 //! Voice goes through OpenAI with the person's own key: Whisper writes down
 //! what they say, and OpenAI's speech model answers out loud, in a tone that
@@ -17,40 +17,24 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fenestra_core::ai::{self, oneshot, Agent, AgentEvent, Persona};
-use fenestra_core::claude_code::{self, CcEvent, CcSession, Installed, StartOptions};
+use fenestra_core::ai::{self, oneshot, Agent, AgentEvent, Brain, CodeAgent, Persona};
 use fenestra_core::voice;
 use gpui::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt, AnyWindowHandle, App, Bounds,
     Context, Entity, FocusHandle, Focusable, FontWeight, PathBuilder, Pixels, Rgba, ScrollHandle,
     SharedString, Window,
 };
-use serde_json::Value;
 
 use crate::audio::{Player, Recorder};
 use crate::chat::{self, AskState, ChatItem, Palette, ToolState};
-use crate::desktop::{AppCtx, Launch};
+use crate::code_login::{self, CodeState, HasCode};
+use crate::desktop::AppCtx;
 use crate::secrets::{self, Key};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::AppSettings;
 use crate::ui::{glyph, io};
 
 pub const WIDTH: f32 = 440.;
-
-#[derive(Clone, PartialEq)]
-enum Setup {
-    Checking,
-    Missing,
-    Installing,
-    Ready(Installed),
-    Failed(String),
-}
-
-enum Live {
-    Off,
-    Starting,
-    On(Box<CcSession>),
-}
 
 /// What the voice is doing.
 enum Voice {
@@ -63,15 +47,12 @@ enum Voice {
 /// A question waiting for the person.
 enum Pending {
     Api(oneshot::Sender<bool>),
-    Code(String, Value),
 }
 
 pub struct Assistant {
     ctx: AppCtx,
-    setup: Setup,
-    live: Live,
-    agent: Option<Arc<ai::AsyncMutex<Agent>>>,
-    session_id: Option<String>,
+    code: CodeState,
+    agent: Option<Arc<ai::AsyncMutex<Brain>>>,
     items: Vec<ChatItem>,
     asks: HashMap<usize, Pending>,
     next_key: usize,
@@ -81,7 +62,6 @@ pub struct Assistant {
     status: SharedString,
     mood: Option<(String, String)>,
     cost: f64,
-    use_key: bool,
     voice: Voice,
     level: f32,
     voice_note: Option<String>,
@@ -89,7 +69,6 @@ pub struct Assistant {
     scroll: ScrollHandle,
     window: AnyWindowHandle,
     focus: FocusHandle,
-    pending: Option<String>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -154,12 +133,10 @@ impl Assistant {
                 this.send(text, cx);
             }
         })];
-        let mut this = Self {
+        let this = Self {
             ctx,
-            setup: Setup::Checking,
-            live: Live::Off,
+            code: CodeState::Checking,
             agent: None,
-            session_id: None,
             items: Vec::new(),
             asks: HashMap::new(),
             next_key: 1,
@@ -168,7 +145,6 @@ impl Assistant {
             status: "Getting ready".into(),
             mood: None,
             cost: 0.,
-            use_key: false,
             voice: Voice::Idle,
             level: 0.,
             voice_note: None,
@@ -176,10 +152,10 @@ impl Assistant {
             scroll: ScrollHandle::new(),
             window: window.window_handle(),
             focus: cx.focus_handle(),
-            pending: None,
             _subs: subs,
         };
-        this.check(cx);
+        let ctx = this.ctx.clone();
+        code_login::watch(&ctx, cx);
         this
     }
 
@@ -196,69 +172,10 @@ impl Assistant {
         self.input.clone()
     }
 
-    /// Whether it thinks with its own Claude brain (an Anthropic key is set)
-    /// rather than only through Claude Code.
+    /// Whether it can think: an Anthropic key, or Claude Code signed in on
+    /// the server.
     fn smart(&self) -> bool {
-        secrets::api_key().is_some()
-    }
-
-    fn check(&mut self, cx: &mut Context<Self>) {
-        self.setup = Setup::Checking;
-        let session = self.ctx.server.session.clone();
-        let fut = io(cx, async move { claude_code::detect(&session).await });
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-            let _ = this.update(cx, |a, cx| {
-                a.setup = match res {
-                    Ok(Ok(Some(i))) => Setup::Ready(i),
-                    Ok(Ok(None)) => Setup::Missing,
-                    Ok(Err(e)) | Err(e) => Setup::Failed(e.to_string()),
-                };
-                a.status = "Ready".into();
-                // A new brain picks up Claude Code if it just appeared.
-                if a.items.is_empty() {
-                    a.agent = None;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn install(&mut self, cx: &mut Context<Self>) {
-        self.setup = Setup::Installing;
-        let session = self.ctx.server.session.clone();
-        let fut = io(cx, async move { claude_code::install(&session).await });
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-            let _ = this.update(cx, |a, cx| match res {
-                Ok(Ok(())) => a.check(cx),
-                Ok(Err(e)) | Err(e) => {
-                    a.setup = Setup::Failed(format!("The installer stopped: {e}"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Opens Terminal running Claude Code, where the person signs in once.
-    fn sign_in(&mut self, cx: &mut Context<Self>) {
-        let Setup::Ready(i) = &self.setup else { return };
-        let cmd = fenestra_core::quote::sh_quote(&i.path);
-        let ctx = self.ctx.clone();
-        let _ = self.window.update(cx, |_, window, cx| {
-            ctx.open(
-                Launch::Terminal {
-                    dir: None,
-                    command: Some(cmd),
-                },
-                window,
-                cx,
-            )
-        });
+        secrets::api_key().is_some() || self.code.ready().is_some()
     }
 
     fn work_dir(&self, cx: &App) -> String {
@@ -296,14 +213,13 @@ impl Assistant {
         if self.smart() {
             self.send_to_claude(text, cx);
         } else {
-            match &mut self.live {
-                Live::On(_) => self.say(text, cx),
-                Live::Starting => self.pending = Some(text),
-                Live::Off => {
-                    self.pending = Some(text);
-                    self.start(cx);
-                }
-            }
+            self.busy = false;
+            self.status = "Ready".into();
+            let host = self.ctx.server.info.hostname.clone();
+            self.items.push(ChatItem::Note {
+                error: true,
+                text: self.code.line(&host),
+            });
         }
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -313,22 +229,33 @@ impl Assistant {
         let agent = match self.agent.clone() {
             Some(a) => a,
             None => {
-                let key = secrets::api_key().unwrap_or_default();
+                let key = secrets::api_key();
                 let model = cx
                     .global::<AppSettings>()
                     .claude_model
                     .clone()
                     .unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
+                let code = self.code.ready().map(str::to_string);
                 let persona = Persona::Assistant {
                     name: Self::name(cx),
                     person: None,
-                    claude_code: match &self.setup {
-                        Setup::Ready(i) => Some(i.path.clone()),
-                        _ => None,
-                    },
+                    // With a key, bigger jobs can still go to Claude Code.
+                    claude_code: if key.is_some() { code.clone() } else { None },
                     work_dir: self.work_dir(cx),
                 };
-                match Agent::with_persona(&key, &model, &self.ctx.server, persona) {
+                let made = match (key, code) {
+                    (Some(key), _) => {
+                        Agent::with_persona(&key, &model, &self.ctx.server, persona).map(Brain::Api)
+                    }
+                    (None, Some(path)) => Ok(Brain::Code(CodeAgent::new(
+                        &path,
+                        &self.ctx.server,
+                        persona,
+                        self.work_dir(cx),
+                    ))),
+                    (None, None) => Err(anyhow::anyhow!("Claude Code isn't ready on this server.")),
+                };
+                match made {
                     Ok(a) => {
                         let a = Arc::new(ai::AsyncMutex::new(a));
                         self.agent = Some(a.clone());
@@ -434,213 +361,12 @@ impl Assistant {
         cx.notify();
     }
 
-    // ----- Claude Code only -----
-
-    fn start(&mut self, cx: &mut Context<Self>) {
-        let Setup::Ready(inst) = self.setup.clone() else {
-            self.busy = false;
-            self.items.push(ChatItem::Note {
-                error: true,
-                text: "Claude Code isn't ready on this server yet.".into(),
-            });
-            cx.notify();
-            return;
-        };
-        if !matches!(self.live, Live::Off) {
-            return;
-        }
-        self.live = Live::Starting;
-        self.status = "Starting Claude Code".into();
-        let name = Self::name(cx);
-        let opts = StartOptions {
-            dir: self.work_dir(cx),
-            resume: self.session_id.clone(),
-            model: None,
-            api_key: if self.use_key {
-                secrets::api_key()
-            } else {
-                None
-            },
-            append_system: Some(format!(
-                "You are {name}, the assistant inside Fenestra, a desktop app that shows this Ubuntu server as a \
-                 Windows 11-style desktop. The person talks to you from that desktop, often by voice, and your \
-                 replies may be read aloud: keep them short and plain, in the person's language. You run on the \
-                 server itself as the signed-in user."
-            )),
-        };
-        let session = self.ctx.server.session.clone();
-        let fut = io(cx, async move {
-            CcSession::start(&session, &inst.path, &opts).await
-        });
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
-            let rx = this.update(cx, |a, cx| match res {
-                Ok(Ok((cc, rx))) => {
-                    a.live = Live::On(Box::new(cc));
-                    a.status = "Thinking".into();
-                    if let Some(text) = a.pending.take() {
-                        a.say(text, cx);
-                    }
-                    cx.notify();
-                    Some(rx)
-                }
-                Ok(Err(e)) | Err(e) => {
-                    a.live = Live::Off;
-                    a.items.push(ChatItem::Note {
-                        error: true,
-                        text: format!("Couldn't start Claude Code: {e}"),
-                    });
-                    a.busy = false;
-                    cx.notify();
-                    None
-                }
-            });
-            let Ok(Some(mut rx)) = rx else { return };
-            while let Some(ev) = rx.recv().await {
-                if this.update(cx, |a, cx| a.on_code(ev, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn say(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Live::On(cc) = &mut self.live {
-            if !cc.say(&text) {
-                self.live = Live::Off;
-                self.pending = Some(text);
-                self.start(cx);
-            }
-        }
-    }
-
-    fn on_code(&mut self, ev: CcEvent, cx: &mut Context<Self>) {
-        match ev {
-            CcEvent::Started { session_id, .. } => {
-                if !session_id.is_empty() {
-                    self.session_id = Some(session_id);
-                }
-            }
-            CcEvent::Text(t) => {
-                if matches!(self.items.last(), Some(ChatItem::Reply(_))) {
-                    ChatItem::push_text(&mut self.items, "\n\n");
-                }
-                ChatItem::push_text(&mut self.items, &t);
-                self.status = "Thinking".into();
-            }
-            CcEvent::ToolUse { id, title, name } => {
-                self.status = format!("Working: {name}").into();
-                self.items.push(ChatItem::Tool {
-                    id,
-                    title,
-                    state: ToolState::Running,
-                    output: String::new(),
-                    open: false,
-                });
-            }
-            CcEvent::ToolResult { id, ok, output } => {
-                ChatItem::finish_tool(&mut self.items, &id, ok, output)
-            }
-            CcEvent::Permission {
-                request_id,
-                title,
-                detail,
-                input,
-                ..
-            } => {
-                let key = self.next_key;
-                self.next_key += 1;
-                self.asks.insert(key, Pending::Code(request_id, input));
-                self.status = "Waiting for you".into();
-                self.items.push(ChatItem::Ask {
-                    key,
-                    title: title.clone(),
-                    detail,
-                    state: AskState::Waiting,
-                });
-                self.speak_line(format!("Can I {}? Say yes or no.", lower_first(&title)), cx);
-            }
-            CcEvent::Finished {
-                ok,
-                text,
-                cost_usd,
-                session_id,
-            } => {
-                self.busy = false;
-                self.status = "Ready".into();
-                if !session_id.is_empty() {
-                    self.session_id = Some(session_id);
-                }
-                if let Some(c) = cost_usd {
-                    self.cost += c;
-                }
-                if !ok {
-                    self.items.push(ChatItem::Note {
-                        error: true,
-                        text: if text.is_empty() {
-                            "That didn't finish.".into()
-                        } else {
-                            text
-                        },
-                    });
-                }
-                for it in &mut self.items {
-                    if let ChatItem::Tool { state, .. } = it {
-                        if *state == ToolState::Running {
-                            *state = ToolState::Done;
-                        }
-                    }
-                }
-                self.finish_turn(cx);
-            }
-            CcEvent::Log(l) => {
-                let low = l.to_lowercase();
-                if low.contains("login")
-                    || low.contains("api key")
-                    || low.contains("authenticat")
-                    || low.contains("error")
-                {
-                    self.items.push(ChatItem::Note {
-                        error: true,
-                        text: l,
-                    });
-                }
-            }
-            CcEvent::Exited(_) => {
-                self.live = Live::Off;
-                if self.busy {
-                    self.busy = false;
-                    self.items.push(ChatItem::Note {
-                        error: true,
-                        text: "Claude Code stopped. If it isn't signed in yet, use Sign in below, then try again.".into(),
-                    });
-                }
-                self.status = "Ready".into();
-            }
-        }
-        self.scroll.scroll_to_bottom();
-        cx.notify();
-    }
-
     // ----- shared -----
 
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Live::On(cc) = &mut self.live {
-            cc.interrupt();
-        }
         for (_, p) in self.asks.drain() {
-            match p {
-                Pending::Api(tx) => {
-                    let _ = tx.send(false);
-                }
-                Pending::Code(rid, input) => {
-                    if let Live::On(cc) = &mut self.live {
-                        cc.answer(&rid, false, &input);
-                    }
-                }
-            }
+            let Pending::Api(tx) = p;
+            let _ = tx.send(false);
         }
         for it in &mut self.items {
             if let ChatItem::Ask { state, .. } = it {
@@ -658,12 +384,7 @@ impl Assistant {
         if self.busy {
             self.stop(cx);
         }
-        if let Live::On(cc) = &self.live {
-            cc.close();
-        }
-        self.live = Live::Off;
         self.agent = None;
-        self.session_id = None;
         self.items.clear();
         self.asks.clear();
         self.busy = false;
@@ -674,16 +395,8 @@ impl Assistant {
     }
 
     fn answer(&mut self, key: usize, allow: bool, cx: &mut Context<Self>) {
-        match self.asks.remove(&key) {
-            Some(Pending::Api(tx)) => {
-                let _ = tx.send(allow);
-            }
-            Some(Pending::Code(rid, input)) => {
-                if let Live::On(cc) = &mut self.live {
-                    cc.answer(&rid, allow, &input);
-                }
-            }
-            None => {}
+        if let Some(Pending::Api(tx)) = self.asks.remove(&key) {
+            let _ = tx.send(allow);
         }
         for it in &mut self.items {
             if let ChatItem::Ask { key: k, state, .. } = it {
@@ -1044,21 +757,6 @@ impl Render for Assistant {
                 .cursor_pointer()
                 .child(label)
         };
-        let primary_btn = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(32.))
-                .px(px(16.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .bg(p.accent)
-                .text_color(gpui::rgb(0x041016))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .child(label)
-        };
         let mode = match self.voice {
             Voice::Listening(_) => OrbMode::Listening,
             Voice::Speaking(_) => OrbMode::Speaking,
@@ -1138,80 +836,26 @@ impl Render for Assistant {
 
         let empty = self.items.is_empty();
         let mut body = div().flex_1().min_h_0().flex().flex_col();
-        match &self.setup {
-            Setup::Checking => {
-                body = body.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(chat::thinking_dots(p.accent)),
-                );
+        let has_key = secrets::api_key().is_some();
+        if matches!(self.code, CodeState::Checking) && !has_key {
+            body = body.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(chat::thinking_dots(p.accent)),
+            );
+        } else {
+            if empty {
+                body = body.child(self.greeting(&name, smart, has_voice, p, cx));
             }
-            Setup::Missing | Setup::Installing | Setup::Failed(_) if !smart || empty => {
-                let installing = self.setup == Setup::Installing;
-                let failed = match &self.setup {
-                    Setup::Failed(e) => Some(e.clone()),
-                    _ => None,
-                };
-                if smart {
-                    body = body.child(self.greeting(&name, smart, has_voice, p, cx));
-                }
-                body = body.child(
-                    div()
-                        .mx(px(18.))
-                        .my(px(8.))
-                        .p(px(14.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.card_border)
-                        .bg(p.card)
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .child(div().text_size(px(13.)).text_color(p.muted).child(if smart {
-                            "Claude Code isn't on this server yet. Install it and I can hand bigger server jobs to it. Fenestra uses Anthropic's installer, for your user only (no sudo)."
-                        } else {
-                            "I run on Claude Code, which isn't on this server yet. Fenestra can install it with Anthropic's installer, for your user only (no sudo). Or add an Anthropic API key in the Claude app and I'll think for myself."
-                        }))
-                        .when_some(failed, |d, e| {
-                            d.child(div().text_size(px(12.)).text_color(p.danger).child(e))
-                        })
-                        .child(if installing {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .text_size(px(13.))
-                                .text_color(p.text)
-                                .child(chat::thinking_dots(p.accent))
-                                .child("Installing Claude Code…")
-                                .into_any_element()
-                        } else {
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .child(
-                                    primary_btn("hud-install", "Install Claude Code")
-                                        .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
-                                )
-                                .child(
-                                    small_btn("hud-recheck", "Check again".into(), false)
-                                        .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
-                                )
-                                .into_any_element()
-                        }),
-                );
-            }
-            _ => {
-                if empty {
-                    body = body.child(self.greeting(&name, smart, has_voice, p, cx));
-                }
+            if !smart && empty {
+                body = body.child(self.code_card(p, cx));
             }
         }
-        let can_talk = smart || matches!(self.setup, Setup::Ready(_));
-        if !matches!(self.setup, Setup::Checking) {
+        let can_talk = smart;
+        if smart || !empty {
             body = body.child(
                 div()
                     .id("hud-scroll")
@@ -1367,24 +1011,7 @@ impl Assistant {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let host = self.ctx.server.info.hostname.clone();
-        let use_key = self.use_key;
-        let has_key = secrets::api_key().is_some();
-        let small = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .h(px(28.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .rounded(px(14.))
-                .border_1()
-                .border_color(p.card_border)
-                .text_size(px(12.))
-                .text_color(p.text)
-                .hover(|s| s.bg(gpui::rgba(0x38d9f522)))
-                .cursor_pointer()
-                .child(label)
-        };
+        let on_code = smart && secrets::api_key().is_none();
         let ideas: [&str; 4] = [
             "Snap Terminal to the left and open my logs on the right",
             "How is the server doing?",
@@ -1400,7 +1027,7 @@ impl Assistant {
             .child(div().text_size(px(15.)).text_color(p.text).child(if smart {
                 format!("Hi, I'm {name}. I run this desktop and {host} for you. Talk to me or type.")
             } else {
-                format!("Hi, I'm {name}. I work right on {host} through Claude Code.")
+                format!("Hi, I'm {name}. I'll be ready once Claude Code on {host} is set up and signed in.")
             }))
             .child(
                 div()
@@ -1409,8 +1036,19 @@ impl Assistant {
                     .child(match (smart, has_voice) {
                         (true, true) => "I ask before every change. Press the mic or Ctrl+Shift+Space and just talk.",
                         (true, false) => "I ask before every change. To talk to me, add an OpenAI key for Whisper in Settings > AI assistant.",
-                        (false, _) => "I ask before every change. Add an Anthropic API key in the Claude app and I can also run the desktop itself.",
+                        (false, _) => "I use Claude Code's own sign-in on the server, so no API key is needed.",
                     }),
+            )
+            .when(on_code, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.muted)
+                        .child(format!("Thinking with Claude Code on {host}, signed in there.")),
+                )
+            })
+            .child(
+                div()
             )
             .when(smart, |d| {
                 d.child(
@@ -1439,38 +1077,104 @@ impl Assistant {
                         })),
                 )
             })
-            .when(!smart && matches!(self.setup, Setup::Ready(_)), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .child(
-                            small("hud-signin", "Sign in to Claude Code".into())
-                                .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
-                        )
-                        .when(has_key, |d| {
-                            d.child(
-                                small(
-                                    "hud-usekey",
-                                    if use_key {
-                                        "Using your API key ✓".into()
-                                    } else {
-                                        "Use your API key".into()
-                                    },
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.use_key = !this.use_key;
-                                    if let Live::On(cc) = &this.live {
-                                        cc.close();
-                                    }
-                                    this.live = Live::Off;
-                                    cx.notify();
-                                })),
-                            )
-                        }),
-                )
+    }
+
+    /// Where Claude Code stands, with the one button that moves it on.
+    fn code_card(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = self.ctx.server.info.hostname.clone();
+        let button: Option<(&'static str, u8)> = match &self.code {
+            CodeState::SignedOut { .. } => Some(("Sign in in Terminal", 0)),
+            CodeState::Missing => Some(("Install Claude Code", 1)),
+            CodeState::Failed(_) => Some(("Check again", 2)),
+            _ => None,
+        };
+        div()
+            .mx(px(18.))
+            .my(px(8.))
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.card_border)
+            .bg(p.card)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(p.text)
+                    .child(self.code.line(&host)),
+            )
+            .when(matches!(self.code, CodeState::Missing), |d| {
+                d.child(div().text_size(px(12.)).text_color(p.muted).child(
+                    "Fenestra installs it with Anthropic's installer, for your user only (no sudo). \
+                     Or add an Anthropic API key in the Claude app.",
+                ))
             })
+            .when(matches!(self.code, CodeState::Installing), |d| {
+                d.child(chat::thinking_dots(p.accent))
+            })
+            .when_some(button, |d, (label, what)| {
+                d.child(div().flex().child(primary_btn(p, "hud-code", label).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        let ctx = this.ctx.clone();
+                        match what {
+                            0 => {
+                                if let Some(path) = this.code.path() {
+                                    let path = path.to_string();
+                                    code_login::sign_in(&ctx, this.window, &path, cx);
+                                }
+                            }
+                            1 => {
+                                this.code = CodeState::Installing;
+                                code_login::install(&ctx, cx);
+                            }
+                            _ => {
+                                this.code = CodeState::Checking;
+                                code_login::check(&ctx, cx);
+                            }
+                        }
+                        cx.notify();
+                    }),
+                )))
+            })
+    }
+}
+
+fn primary_btn(p: Palette, id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(32.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .bg(p.accent)
+        .text_color(gpui::rgb(0x041016))
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .child(label)
+}
+
+impl HasCode for Assistant {
+    fn code(&mut self) -> &mut CodeState {
+        &mut self.code
+    }
+
+    fn wants_code(&self) -> bool {
+        secrets::api_key().is_none()
+    }
+
+    fn code_changed(&mut self, cx: &mut Context<Self>) {
+        // A conversation that hasn't started picks up the new way to think.
+        if self.items.is_empty() && !self.busy {
+            self.agent = None;
+        }
+        if !self.busy {
+            self.status = "Ready".into();
+        }
+        cx.notify();
     }
 }
 

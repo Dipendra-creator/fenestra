@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "fenestra-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2326,7 +2326,7 @@ dependencies = [
 
 [[package]]
 name = "fenestra-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anthropic",
  "anyhow",

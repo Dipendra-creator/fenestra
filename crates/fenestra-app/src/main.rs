@@ -7,6 +7,7 @@ mod assets;
 mod assistant;
 mod audio;
 mod chat;
+mod code_login;
 mod desktop;
 mod monitor;
 mod secrets;

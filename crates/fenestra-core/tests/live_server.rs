@@ -367,10 +367,15 @@ fn spawned_programs_stream_lines() {
     });
 }
 
+/// The two Claude Code tests share the stand-in's sign-in marker, so they
+/// take turns.
+static CLAUDE_CODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Talks to a stand-in for Claude Code (tools/fake-claude.py, installed as
 /// `claude` for the test user) over the same protocol as the real one.
 #[test]
 fn claude_code_protocol_round_trip() {
+    let _turn = CLAUDE_CODE.lock().unwrap_or_else(|e| e.into_inner());
     use fenestra_core::claude_code::{self, CcEvent, CcSession, StartOptions};
     let Some(t) = target() else { return };
     if std::env::var("FENESTRA_TEST_FAKE_CLAUDE").is_err() {
@@ -385,6 +390,18 @@ fn claude_code_protocol_round_trip() {
             .unwrap()
             .expect("claude found");
         assert!(installed.version.contains("fake"), "{installed:?}");
+        // Signed out first: the stand-in says so, like the real one.
+        s.exec("rm -f ~/.fake-claude-signed-in").await.unwrap();
+        assert_eq!(
+            claude_code::auth_status(&s, &installed.path).await.unwrap(),
+            claude_code::Auth::SignedOut
+        );
+        // Signing in on the server is noticed with no restart.
+        s.exec("touch ~/.fake-claude-signed-in").await.unwrap();
+        assert_eq!(
+            claude_code::auth_status(&s, &installed.path).await.unwrap(),
+            claude_code::Auth::SignedIn
+        );
         let opts = StartOptions {
             dir: home,
             ..Default::default()
@@ -427,5 +444,95 @@ fn claude_code_protocol_round_trip() {
         assert!(seen_text);
         cc.close();
         s.disconnect().await;
+    });
+}
+
+/// The assistant thinking through Claude Code (the stand-in) with no API
+/// key: it signs in on the server, calls Fenestra's desktop tools over the
+/// in-process MCP server, and a signed-out Claude Code gives a plain message.
+#[test]
+fn claude_code_as_the_brain() {
+    let _turn = CLAUDE_CODE.lock().unwrap_or_else(|e| e.into_inner());
+    use fenestra_core::ai::{AgentEvent, CodeAgent, DesktopCommand, Persona};
+    use fenestra_core::claude_code;
+    let Some(t) = target() else { return };
+    if std::env::var("FENESTRA_TEST_FAKE_CLAUDE").is_err() {
+        return;
+    }
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let session = connect(&t).await;
+        let server = Server::open(session.clone()).await.unwrap();
+        let home = server.home.clone();
+        let found = claude_code::detect(&server.session).await.unwrap().unwrap();
+        let persona = Persona::Assistant {
+            name: "Atlas".into(),
+            person: None,
+            claude_code: None,
+            work_dir: home.clone(),
+        };
+
+        // Signed out: a plain message, no crash.
+        server
+            .session
+            .exec("rm -f ~/.fake-claude-signed-in")
+            .await
+            .unwrap();
+        let mut brain = CodeAgent::new(&found.path, &server, persona.clone(), home.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        brain.turn(&server, "hello".into(), &tx).await;
+        let mut failed = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Failed(m) = ev {
+                failed = Some(m);
+            }
+        }
+        let failed = failed.expect("a failure");
+        assert!(failed.contains("isn't signed in"), "{failed}");
+
+        // Signed in: the desktop tool comes back to Fenestra.
+        server
+            .session
+            .exec("touch ~/.fake-claude-signed-in")
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let run = brain.turn(&server, "set up my workspace".into(), &tx);
+        let watch = async {
+            let mut opened = false;
+            let mut text = String::new();
+            loop {
+                match rx.recv().await {
+                    Some(AgentEvent::Desktop { command, reply }) => {
+                        if let DesktopCommand::OpenApp { app, .. } = command {
+                            assert_eq!(app, "terminal");
+                            opened = true;
+                        }
+                        let _ = reply.send("Opened Terminal.".into());
+                    }
+                    Some(AgentEvent::Text(t)) => text.push_str(&t),
+                    Some(AgentEvent::Approve { reply, .. }) => {
+                        let _ = reply.send(true);
+                    }
+                    Some(AgentEvent::Done) => return (opened, text),
+                    Some(AgentEvent::Failed(m)) => panic!("failed: {m}"),
+                    Some(_) => {}
+                    None => return (opened, text),
+                }
+            }
+        };
+        let (_, (opened, text)) =
+            tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(run, watch) })
+                .await
+                .expect("in time");
+        assert!(opened, "open_app wasn't called");
+        assert!(text.contains("Terminal is open"), "{text}");
+        brain.clear();
+        server
+            .session
+            .exec("rm -f ~/.fake-claude-signed-in")
+            .await
+            .unwrap();
+        session.disconnect().await;
     });
 }

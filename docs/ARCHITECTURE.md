@@ -44,7 +44,11 @@ only.
   and answers. `sense_mood` sends a `Mood` event that the panel shows and that sets the voice's tone.
   `ask_claude_code` runs a Claude Code session (below) and turns its steps and permission requests into the same
   tool rows and Allow cards.
-- Without an Anthropic key, the assistant talks to Claude Code directly. It starts `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`
+- Without an Anthropic key, both apps think through `CodeAgent`: Claude Code on the server with its own sign-in.
+  Fenestra checks `claude auth status --json` (only the yes/no) every few seconds until it's signed in. The
+  desktop tools go to Claude Code as an in-process MCP server (`--mcp-config` with an `sdk` server); its
+  `mcp_message` control requests are answered by `CcSession::mcp`, and tool calls run on the desktop.
+- Claude Code runs as `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`
   on the server. Each `can_use_tool` control request becomes a card with Allow and Don't allow, and the answer goes
   back as a control response. An API key, when used, is sent as the first line of stdin, never on the command line.
 

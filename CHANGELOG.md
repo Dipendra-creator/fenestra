@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- The Claude app and the assistant now use Claude Code's own sign-in on the server, so no API key is needed. Sign in once in Terminal and both notice it by themselves, with no restart. An API key still works if you prefer one.
+- Through Claude Code, the assistant still controls the desktop: Fenestra offers its desktop tools to Claude Code as an in-process tool server. Every change still waits for your Allow.
+- Both apps say plainly when Claude Code is missing or signed out, with one button to install it or sign in.
+
 ## 0.3.0
 
 - Voice: talk to the assistant with the mic or Ctrl+Shift+Space. OpenAI's Whisper writes down what you say (Hindi, English or detected) and replies are read out in a voice you pick. Answer approvals by voice. Hands-free mode listens again after each reply. Your OpenAI key stays in the system's secret store; audio is never saved or sent to the server.

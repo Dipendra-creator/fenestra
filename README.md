@@ -159,8 +159,8 @@ search files, check health, processes, services and logs, and open File Explorer
 Running a command, writing a file or starting and stopping a service shows you exactly what it wants to do, and waits
 for **Allow**.
 
-- It uses your own Anthropic API key. Create one in the [Claude Console](https://platform.claude.com/), paste it once, and Fenestra keeps it in your computer's secret store (Keychain, Windows Credential Manager or Secret Service) or only in memory if you prefer.
-- The Claude app sends the key from your computer to Anthropic only. It is never sent to your server by the Claude app.
+- **No key needed if Claude Code is signed in on the server.** Sign in to Claude Code once in Fenestra's Terminal (or anywhere on the server) and the Claude app and the assistant use that sign-in by themselves, with no restart. Fenestra only asks Claude Code whether it's signed in; it never reads or copies the login.
+- Or use your own Anthropic API key. Create one in the [Claude Console](https://platform.claude.com/), paste it once, and Fenestra keeps it in your computer's secret store (Keychain, Windows Credential Manager or Secret Service) or only in memory if you prefer. The Claude app sends the key from your computer to Anthropic only, never to your server.
 - Pick Claude Opus 5.6 (the default), Sonnet 5.6 or Haiku 5.5. Opus 5.6 needs an Anthropic organization with 30-day data retention; under zero data retention, pick Sonnet or Haiku.
 
 ### The assistant
@@ -172,9 +172,9 @@ Press **Ctrl+Space** or the ring on the taskbar, and a panel opens on the right.
 - **It listens to how you sound.** From what you say, it notices if you seem stressed, tired, rushed or pleased, shows a small note at the top, keeps its answers calmer and shorter when you're under pressure, and speaks in a matching tone.
 - **Hindi or English.** It answers in the language you use, mixing them if you do.
 
-Without an Anthropic API key, the panel still works as a direct line to Claude Code on the server: sign in once with
-your Claude account (the panel opens Terminal for it), or let it use the key from the Claude app. That key is handed
-to Claude Code in memory and never written to the server's disk. If Claude Code isn't on the server, the panel
+Without an Anthropic API key, the assistant thinks through Claude Code on the server, with Claude Code's own
+sign-in, and still runs the desktop: Fenestra hands its desktop tools to Claude Code as an in-process tool server.
+If Claude Code isn't signed in, the panel opens Terminal for you to sign in once; if it isn't installed, the panel
 offers to install it with Anthropic's installer, for your user only.
 
 ### Voice

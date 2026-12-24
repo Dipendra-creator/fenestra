@@ -26,7 +26,7 @@ use anthropic::types::beta::messages::{
 use serde_json::{json, Value};
 pub use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
-use crate::claude_code::{CcEvent, CcSession, StartOptions};
+use crate::claude_code::{CcEvent, CcSession, McpTool, StartOptions, MCP_PREFIX};
 use crate::quote::{is_unit_name, sh_quote};
 use crate::server::{Server, ServiceAction};
 
@@ -164,6 +164,61 @@ fn tool(name: &str, description: &str, schema: Value) -> BetaTool {
     BetaTool::new(name, schema).description(description)
 }
 
+fn open_app_spec() -> (&'static str, &'static str, Value) {
+    (
+            "open_app",
+            "Open an app on the person's Fenestra desktop: explorer (optionally at a folder), notepad (optionally a file), terminal, taskmanager, settings, store or claude.",
+            json!({"type":"object","properties":{"app":{"type":"string","enum":["explorer","notepad","terminal","taskmanager","settings","store","claude"]},"path":{"type":"string"}},"required":["app"],"additionalProperties":false}),
+        )
+}
+
+/// The assistant's tools for the desktop itself: (name, description, schema).
+fn desktop_specs() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+
+            (
+                "list_windows",
+                "The windows open on the desktop, front to back, with which one is active.",
+                json!({"type":"object","properties":{},"additionalProperties":false}),
+            ),
+            (
+                "window_control",
+                "Close, focus, minimize, maximize, restore or snap a window. `window` is part of its title (like \"Terminal\" or \"nginx.conf\"); leave it empty for the active window.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["close","focus","minimize","maximize","restore","snap_left","snap_right","snap_top_left","snap_top_right","snap_bottom_left","snap_bottom_right"]},"window":{"type":"string"}},"required":["action"],"additionalProperties":false}),
+            ),
+            (
+                "show_desktop",
+                "Minimize every window to show the desktop.",
+                json!({"type":"object","properties":{},"additionalProperties":false}),
+            ),
+            (
+                "set_appearance",
+                "Change how the desktop looks: dark or light mode, accent color, wallpaper, transparency. Give only what should change.",
+                json!({"type":"object","properties":{"dark":{"type":"boolean"},"accent":{"type":"string","enum":["blue","teal","green","purple","pink","red","orange","slate"]},"wallpaper":{"type":"string","enum":["ribbons-dark","ribbons-light","dusk"]},"transparency":{"type":"boolean"}},"additionalProperties":false}),
+            ),
+            (
+                "open_panel",
+                "Open part of the taskbar: start (the Start menu), quick_settings, calendar or notifications.",
+                json!({"type":"object","properties":{"panel":{"type":"string","enum":["start","quick_settings","calendar","notifications"]}},"required":["panel"],"additionalProperties":false}),
+            ),
+            (
+                "notify",
+                "Show a notification on the desktop, for a reminder or a result the person should see.",
+                json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"],"additionalProperties":false}),
+            ),
+            (
+                "run_in_terminal",
+                "Open Terminal and run a command there, where the person can watch and type. Use it for long or interactive programs. The person approves it first.",
+                json!({"type":"object","properties":{"command":{"type":"string"},"reason":{"type":"string"}},"required":["command","reason"],"additionalProperties":false}),
+            ),
+            (
+                "sense_mood",
+                "Note how the person seems to feel, from their words and how they say them, when it's clear: the desktop adjusts your voice to it. Call it only when the feeling is clear, at most once per message. Never diagnose or label them; this is about how to talk with them right now.",
+                json!({"type":"object","properties":{"mood":{"type":"string","enum":["calm","happy","excited","stressed","frustrated","angry","sad","tired","confused"]},"note":{"type":"string","description":"A few words on what you noticed, shown to the person"}},"required":["mood","note"],"additionalProperties":false}),
+            ),
+            ]
+}
+
 fn tools(persona: &Persona) -> Vec<BetaTool> {
     let mut list = vec![
         tool(
@@ -216,55 +271,17 @@ fn tools(persona: &Persona) -> Vec<BetaTool> {
             "Start, stop, restart, enable or disable a systemd service. Needs admin rights; the person approves it first.",
             json!({"type":"object","properties":{"name":{"type":"string"},"action":{"type":"string","enum":["start","stop","restart","enable","disable"]},"reason":{"type":"string"}},"required":["name","action","reason"],"additionalProperties":false}),
         ),
-        tool(
-            "open_app",
-            "Open an app on the person's Fenestra desktop: explorer (optionally at a folder), notepad (optionally a file), terminal, taskmanager, settings, store or claude.",
-            json!({"type":"object","properties":{"app":{"type":"string","enum":["explorer","notepad","terminal","taskmanager","settings","store","claude"]},"path":{"type":"string"}},"required":["app"],"additionalProperties":false}),
-        ),
+        {
+            let (n, d, sch) = open_app_spec();
+            tool(n, d, sch)
+        },
     ];
     if let Persona::Assistant { claude_code, .. } = persona {
-        list.extend([
-            tool(
-                "list_windows",
-                "The windows open on the desktop, front to back, with which one is active.",
-                json!({"type":"object","properties":{},"additionalProperties":false}),
-            ),
-            tool(
-                "window_control",
-                "Close, focus, minimize, maximize, restore or snap a window. `window` is part of its title (like \"Terminal\" or \"nginx.conf\"); leave it empty for the active window.",
-                json!({"type":"object","properties":{"action":{"type":"string","enum":["close","focus","minimize","maximize","restore","snap_left","snap_right","snap_top_left","snap_top_right","snap_bottom_left","snap_bottom_right"]},"window":{"type":"string"}},"required":["action"],"additionalProperties":false}),
-            ),
-            tool(
-                "show_desktop",
-                "Minimize every window to show the desktop.",
-                json!({"type":"object","properties":{},"additionalProperties":false}),
-            ),
-            tool(
-                "set_appearance",
-                "Change how the desktop looks: dark or light mode, accent color, wallpaper, transparency. Give only what should change.",
-                json!({"type":"object","properties":{"dark":{"type":"boolean"},"accent":{"type":"string","enum":["blue","teal","green","purple","pink","red","orange","slate"]},"wallpaper":{"type":"string","enum":["ribbons-dark","ribbons-light","dusk"]},"transparency":{"type":"boolean"}},"additionalProperties":false}),
-            ),
-            tool(
-                "open_panel",
-                "Open part of the taskbar: start (the Start menu), quick_settings, calendar or notifications.",
-                json!({"type":"object","properties":{"panel":{"type":"string","enum":["start","quick_settings","calendar","notifications"]}},"required":["panel"],"additionalProperties":false}),
-            ),
-            tool(
-                "notify",
-                "Show a notification on the desktop, for a reminder or a result the person should see.",
-                json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"],"additionalProperties":false}),
-            ),
-            tool(
-                "run_in_terminal",
-                "Open Terminal and run a command there, where the person can watch and type. Use it for long or interactive programs. The person approves it first.",
-                json!({"type":"object","properties":{"command":{"type":"string"},"reason":{"type":"string"}},"required":["command","reason"],"additionalProperties":false}),
-            ),
-            tool(
-                "sense_mood",
-                "Note how the person seems to feel, from their words and how they say them, when it's clear: the desktop adjusts your voice to it. Call it only when the feeling is clear, at most once per message. Never diagnose or label them; this is about how to talk with them right now.",
-                json!({"type":"object","properties":{"mood":{"type":"string","enum":["calm","happy","excited","stressed","frustrated","angry","sad","tired","confused"]},"note":{"type":"string","description":"A few words on what you noticed, shown to the person"}},"required":["mood","note"],"additionalProperties":false}),
-            ),
-        ]);
+        list.extend(
+            desktop_specs()
+                .into_iter()
+                .map(|(n, d, sch)| tool(n, d, sch)),
+        );
         if claude_code.is_some() {
             list.push(tool(
                 "ask_claude_code",
@@ -789,6 +806,23 @@ impl Agent {
                     }
                 }
             }
+            "ask_claude_code" => self.ask_claude_code(server, input, events).await,
+            other => match desktop_tool(other, input, events).await {
+                Some(r) => r,
+                None => anyhow::bail!("unknown tool {other}"),
+            },
+        }
+    }
+}
+
+/// Runs one of the desktop tools; `None` if `name` isn't one.
+async fn desktop_tool(
+    name: &str,
+    input: &Value,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+) -> Option<anyhow::Result<String>> {
+    let r = async {
+        match name {
             "open_app" => {
                 let app = str_arg(input, "app").unwrap_or("explorer").to_string();
                 let path = str_arg(input, "path").map(str::to_string);
@@ -837,9 +871,16 @@ impl Agent {
                 let _ = events.send(AgentEvent::Mood { mood, note });
                 Ok("Noted. Let it shape how you talk; don't mention this tool.".into())
             }
-            "ask_claude_code" => self.ask_claude_code(server, input, events).await,
-            other => anyhow::bail!("unknown tool {other}"),
+            _ => Err(anyhow::anyhow!("not a desktop tool")),
         }
+    };
+    let known = name == "open_app"
+        || name == "sense_mood"
+        || desktop_specs().iter().any(|(n, _, _)| *n == name);
+    if known {
+        Some(r.await)
+    } else {
+        None
     }
 }
 
@@ -886,6 +927,7 @@ impl Agent {
             resume: None,
             model: None,
             api_key: None,
+            tools: Vec::new(),
             append_system: Some(
                 "You were handed this job by the person's assistant inside Fenestra. Do it, then end with a \
                  short plain summary of what you did and anything they need to know."
@@ -948,7 +990,7 @@ impl Agent {
                     }
                 }
                 CcEvent::Exited(_) => break,
-                CcEvent::Started { .. } => {}
+                CcEvent::Started { .. } | CcEvent::Mcp { .. } => {}
             }
         }
         let hint = log.join("\n");
@@ -963,6 +1005,313 @@ impl Agent {
             "Claude Code stopped without finishing. {}",
             clip(&hint, 600)
         )
+    }
+}
+
+// ----- Claude Code as the brain -----
+
+/// A conversation that runs in Claude Code on the server, signed in with the
+/// person's own Claude account there (or whatever Claude Code is set up
+/// with). No API key is needed on this computer. Fenestra's desktop tools are
+/// offered to it as an in-process MCP server, and every permission request
+/// becomes an approval for the person.
+pub struct CodeAgent {
+    claude: String,
+    persona: Persona,
+    system: String,
+    dir: String,
+    model: Option<String>,
+    live: Option<(CcSession, mpsc::UnboundedReceiver<CcEvent>)>,
+    session_id: Option<String>,
+}
+
+fn code_prompt(server: &Server, persona: &Persona) -> String {
+    match persona {
+        Persona::Chat => format!(
+            "You are Claude, inside Fenestra, a desktop app that shows this Ubuntu server ({host}) as a Windows \
+             11-style desktop. The person chats with you from the Claude app there. Keep replies short and plain, \
+             in the person's language. You can open apps on their desktop with mcp__fenestra__open_app. When \
+             something needs sudo, give the exact command for them to run in Terminal.",
+            host = server.info.hostname
+        ),
+        Persona::Assistant { .. } => {
+            let mut p = system_prompt(server, persona);
+            p.push_str(
+                "\n\nYou are running inside Claude Code on the server itself, so use its own tools for files and \
+                 commands. Fenestra's desktop tools are the ones named mcp__fenestra__*.",
+            );
+            p
+        }
+    }
+}
+
+fn code_tools(persona: &Persona) -> Vec<McpTool> {
+    let mut list = vec![open_app_spec()];
+    if matches!(persona, Persona::Assistant { .. }) {
+        list.extend(desktop_specs());
+    }
+    list.into_iter()
+        .map(|(n, d, sch)| McpTool {
+            name: n.into(),
+            description: d.into(),
+            schema: sch,
+        })
+        .collect()
+}
+
+impl CodeAgent {
+    /// `claude` is the program's path on the server.
+    pub fn new(claude: &str, server: &Server, persona: Persona, dir: String) -> CodeAgent {
+        CodeAgent {
+            claude: claude.to_string(),
+            system: code_prompt(server, &persona),
+            persona,
+            dir,
+            model: None,
+            live: None,
+            session_id: None,
+        }
+    }
+
+    pub fn set_model(&mut self, model: Option<String>) {
+        if self.model != model {
+            self.model = model;
+            self.stop();
+        }
+    }
+
+    /// Ends the conversation; the next turn starts a new one.
+    pub fn clear(&mut self) {
+        self.stop();
+        self.session_id = None;
+    }
+
+    fn stop(&mut self) {
+        if let Some((cc, _)) = self.live.take() {
+            cc.close();
+        }
+    }
+
+    pub async fn turn(
+        &mut self,
+        server: &Server,
+        text: String,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) {
+        match self.run(server, &text, events).await {
+            Ok(()) => {
+                let _ = events.send(AgentEvent::Done);
+            }
+            Err(e) => {
+                self.stop();
+                let msg = e.to_string();
+                let msg = if crate::claude_code::looks_signed_out(&msg) {
+                    "Claude Code on your server isn't signed in. Sign in once in Terminal, then try again.".into()
+                } else {
+                    msg
+                };
+                let _ = events.send(AgentEvent::Failed(msg));
+            }
+        }
+    }
+
+    async fn run(
+        &mut self,
+        server: &Server,
+        text: &str,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> anyhow::Result<()> {
+        if self.live.is_none() {
+            let opts = StartOptions {
+                dir: self.dir.clone(),
+                resume: self.session_id.clone(),
+                model: self.model.clone(),
+                api_key: None,
+                append_system: Some(self.system.clone()),
+                tools: code_tools(&self.persona),
+            };
+            self.live = Some(CcSession::start(&server.session, &self.claude, &opts).await?);
+        }
+        let (cc, rx) = self.live.as_mut().expect("started");
+        if !cc.say(text) {
+            anyhow::bail!("Claude Code stopped");
+        }
+        let mut shown = std::collections::HashSet::<String>::new();
+        let mut wrote = false;
+        let mut log = Vec::<String>::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                CcEvent::Started { session_id, .. } => {
+                    if !session_id.is_empty() {
+                        self.session_id = Some(session_id);
+                    }
+                }
+                CcEvent::Text(t) => {
+                    let t = if wrote { format!("\n\n{t}") } else { t };
+                    wrote = true;
+                    let _ = events.send(AgentEvent::Text(t));
+                }
+                CcEvent::ToolUse { id, name, title } => {
+                    // Fenestra's own tools show up when they run.
+                    if !name.starts_with(MCP_PREFIX) {
+                        shown.insert(id.clone());
+                        let _ = events.send(AgentEvent::ToolStarted { id, title });
+                    }
+                }
+                CcEvent::ToolResult { id, ok, output } => {
+                    if shown.remove(&id) {
+                        let _ = events.send(AgentEvent::ToolFinished {
+                            id,
+                            ok,
+                            output: clip(&output, 2000),
+                        });
+                    }
+                }
+                CcEvent::Permission {
+                    request_id,
+                    tool,
+                    title,
+                    detail,
+                    input,
+                } => {
+                    let ok = match tool.strip_prefix(MCP_PREFIX) {
+                        // Running something in Terminal asks; the rest of the
+                        // desktop tools only move things on the screen.
+                        Some("run_in_terminal") => {
+                            Agent::approve(
+                                events,
+                                &format!("cc-{request_id}"),
+                                tool_title("run_in_terminal", &input),
+                                str_arg(&input, "command").unwrap_or("").to_string(),
+                            )
+                            .await
+                        }
+                        Some(_) => true,
+                        None => {
+                            Agent::approve(events, &format!("cc-{request_id}"), title, detail).await
+                        }
+                    };
+                    cc.answer(&request_id, ok, &input);
+                }
+                CcEvent::Mcp {
+                    request_id,
+                    message,
+                } => {
+                    if let Some(call) = cc.mcp(&request_id, &message) {
+                        let quiet = call.name == "sense_mood";
+                        let id = format!("fx-{request_id}");
+                        if !quiet {
+                            let _ = events.send(AgentEvent::ToolStarted {
+                                id: id.clone(),
+                                title: tool_title(&call.name, &call.input),
+                            });
+                        }
+                        let res = match desktop_tool(&call.name, &call.input, events).await {
+                            Some(r) => r,
+                            None => Err(anyhow::anyhow!("unknown tool {}", call.name)),
+                        };
+                        let (text, err) = match res {
+                            Ok(t) => (t, false),
+                            Err(e) => (e.to_string(), true),
+                        };
+                        if !quiet {
+                            let _ = events.send(AgentEvent::ToolFinished {
+                                id,
+                                ok: !err,
+                                output: clip(&text, 2000),
+                            });
+                        }
+                        cc.mcp_result(&call, &text, err);
+                    }
+                }
+                CcEvent::Finished {
+                    ok,
+                    text,
+                    session_id,
+                    ..
+                } => {
+                    if !session_id.is_empty() {
+                        self.session_id = Some(session_id);
+                    }
+                    if !wrote && !text.is_empty() {
+                        let _ = events.send(AgentEvent::Text(text.clone()));
+                    }
+                    if ok {
+                        return Ok(());
+                    }
+                    anyhow::bail!(if text.is_empty() {
+                        "Claude Code stopped with an error".to_string()
+                    } else {
+                        text
+                    });
+                }
+                CcEvent::Log(l) => {
+                    log.push(l);
+                    if log.len() > 20 {
+                        log.remove(0);
+                    }
+                }
+                CcEvent::Exited(_) => break,
+            }
+        }
+        self.live = None;
+        let tail = log.join("\n");
+        if crate::claude_code::looks_signed_out(&tail) {
+            anyhow::bail!("not logged in");
+        }
+        anyhow::bail!(
+            "Claude Code stopped.{}",
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", clip(&tail, 600))
+            }
+        )
+    }
+}
+
+/// What thinks for the Claude app or the assistant: the Anthropic API with
+/// the person's key, or Claude Code on the server with its own sign-in.
+pub enum Brain {
+    Api(Agent),
+    Code(CodeAgent),
+}
+
+impl Brain {
+    pub async fn turn(
+        &mut self,
+        server: &Server,
+        text: String,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) {
+        match self {
+            Brain::Api(a) => a.turn(server, text, events).await,
+            Brain::Code(c) => c.turn(server, text, events).await,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        match self {
+            Brain::Api(a) => a.clear(),
+            Brain::Code(c) => c.clear(),
+        }
+    }
+
+    pub fn set_model(&mut self, model: &str) {
+        match self {
+            Brain::Api(a) => a.set_model(model),
+            Brain::Code(_) => {}
+        }
+    }
+
+    pub fn is_code(&self) -> bool {
+        matches!(self, Brain::Code(_))
+    }
+}
+
+impl Drop for CodeAgent {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

@@ -1,6 +1,7 @@
 //! The Claude app: chat with Claude about your server, and let it act on the
-//! server and the desktop. Talks to the Anthropic API with the person's own
-//! API key; every change waits for their Allow.
+//! server and the desktop. It thinks through Claude Code on the server,
+//! signed in there with the person's own Claude account, or through the
+//! Anthropic API with their API key. Every change waits for their Allow.
 //!
 //! The look is calm and warm: chats down the side, a greeting and one big
 //! message box when a chat is empty, and a centred conversation otherwise.
@@ -9,19 +10,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Timelike;
-use fenestra_core::ai::{self, oneshot, Agent, AgentEvent};
+use fenestra_core::ai::{self, oneshot, Agent, AgentEvent, Brain, CodeAgent, Persona};
 use gpui::{
     div, prelude::*, px, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight,
     Rgba, ScrollHandle, Window,
 };
 
 use crate::chat::{self, AskState, ChatItem, Palette, ToolState};
+use crate::code_login::{self, CodeState, HasCode};
 use crate::desktop::AppCtx;
 use crate::secrets;
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui::{self, glyph, icon, theme};
 
-type Shared = Arc<ai::AsyncMutex<Agent>>;
+type Shared = Arc<ai::AsyncMutex<Brain>>;
 
 struct Chat {
     id: usize,
@@ -76,6 +78,7 @@ pub struct ClaudeApp {
     current: usize,
     next_chat: usize,
     has_key: bool,
+    code: CodeState,
     input: Entity<TextInput>,
     key_input: Entity<TextInput>,
     remember: bool,
@@ -123,6 +126,7 @@ impl ClaudeApp {
             current: 0,
             next_chat: 1,
             has_key: secrets::api_key().is_some(),
+            code: CodeState::Checking,
             input,
             key_input,
             remember: true,
@@ -135,7 +139,15 @@ impl ClaudeApp {
             _subs: subs,
         };
         this.new_chat(cx);
+        let ctx = this.ctx.clone();
+        code_login::watch(&ctx, cx);
         this
+    }
+
+    /// Whether there's something to think with: an API key, or Claude Code
+    /// signed in on the server.
+    fn ready(&self) -> bool {
+        self.has_key || self.code.ready().is_some()
     }
 
     fn chat(&self) -> &Chat {
@@ -237,17 +249,30 @@ impl ClaudeApp {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_string();
-        if text.is_empty() || self.chat().busy || !self.has_key {
+        if text.is_empty() || self.chat().busy || !self.ready() {
             return;
         }
+        let code_path = self.code.ready().map(str::to_string);
+        let has_key = self.has_key;
         let model = self.model.clone();
         let server = self.ctx.server.clone();
         let chat = &mut self.chats[self.current];
         let agent = match chat.agent.clone() {
             Some(a) => a,
             None => {
-                let key = secrets::api_key().unwrap_or_default();
-                match Agent::new(&key, &model, &server) {
+                let made = match (has_key, code_path) {
+                    (true, _) | (false, None) => {
+                        let key = secrets::api_key().unwrap_or_default();
+                        Agent::new(&key, &model, &server).map(Brain::Api)
+                    }
+                    (false, Some(path)) => Ok(Brain::Code(CodeAgent::new(
+                        &path,
+                        &server,
+                        Persona::Chat,
+                        server.home.clone(),
+                    ))),
+                };
+                match made {
                     Ok(a) => {
                         let a = Arc::new(ai::AsyncMutex::new(a));
                         chat.agent = Some(a.clone());
@@ -404,11 +429,16 @@ impl ClaudeApp {
     fn composer(&self, p: Palette, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.chat().busy;
         let typed = !self.input.read(cx).text().trim().is_empty();
-        let model_label = ai::MODELS
-            .iter()
-            .find(|(id, _)| *id == self.model)
-            .map(|(_, l)| l.split(" (").next().unwrap_or(l).replace("Claude ", ""))
-            .unwrap_or_else(|| "Claude".into());
+        let on_code = !self.has_key;
+        let model_label = if on_code {
+            "Claude Code".to_string()
+        } else {
+            ai::MODELS
+                .iter()
+                .find(|(id, _)| *id == self.model)
+                .map(|(_, l)| l.split(" (").next().unwrap_or(l).replace("Claude ", ""))
+                .unwrap_or_else(|| "Claude".into())
+        };
         let hover = look.side_hover;
         div()
             .w_full()
@@ -470,8 +500,10 @@ impl ClaudeApp {
                             .hover(move |s| s.bg(hover))
                             .cursor_pointer()
                             .child(model_label)
-                            .child(glyph("chevron-down", 12., p.muted))
-                            .on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx))),
+                            .when(!on_code, |d| {
+                                d.child(glyph("chevron-down", 12., p.muted))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx)))
+                            }),
                     )
                     .child(
                         div()
@@ -523,10 +555,11 @@ impl ClaudeApp {
                             .text_color(p.text)
                             .child("Connect Claude"),
                     )
+                    .child(self.code_card(p, look, cx))
                     .child(
                         div().text_size(px(13.)).text_color(p.muted).child(
-                            "The Claude app talks to Claude through the Anthropic API with your own API key. \
-                             Create one in the Claude Console at platform.claude.com, then paste it here.",
+                            "Or use an Anthropic API key. Create one in the Claude Console at \
+                             platform.claude.com, then paste it here.",
                         ),
                     )
                     .child(ui::text_box(&self.key_input, window, cx))
@@ -558,7 +591,7 @@ impl ClaudeApp {
                             .text_color(p.muted)
                             .child(glyph("shield", 14., p.muted))
                             .child(div().flex_1().min_w_0().child(
-                                "The key stays on this computer, and the Claude app sends it only to Anthropic, never to your server. Every change Claude wants to make waits for your Allow.",
+                                "The key stays on this computer, and the Claude app sends it only to Anthropic, never to your server. Either way, every change Claude wants to make waits for your Allow.",
                             )),
                     )
                     .when_some(self.key_note.clone(), |d, n| {
@@ -583,6 +616,92 @@ impl ClaudeApp {
                         ),
                     ),
             )
+    }
+
+    /// The Claude Code part of the setup card: where it stands, and the one
+    /// button that moves it on.
+    fn code_card(&self, p: Palette, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = self.ctx.server.info.hostname.clone();
+        let hover = look.side_hover;
+        let button = match &self.code {
+            CodeState::SignedOut { .. } => Some(("Sign in in Terminal", 0)),
+            CodeState::Missing => Some(("Install Claude Code", 1)),
+            CodeState::Failed(_) => Some(("Check again", 2)),
+            _ => None,
+        };
+        div()
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(look.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(glyph("terminal", 15., p.text))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child("Use Claude Code on your server"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(p.muted)
+                    .child(self.code.line(&host)),
+            )
+            .child(
+                div().text_size(px(12.)).text_color(p.muted).child(
+                    "It uses Claude Code's own sign-in on the server, so no API key is needed.",
+                ),
+            )
+            .when_some(button, |d, (label, what)| {
+                d.child(
+                    div().flex().child(
+                        div()
+                            .id("code-action")
+                            .h(px(32.))
+                            .px(px(14.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(look.border)
+                            .hover(move |s| s.bg(hover))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let ctx = this.ctx.clone();
+                                match what {
+                                    0 => {
+                                        if let Some(path) = this.code.path() {
+                                            let path = path.to_string();
+                                            code_login::sign_in(&ctx, this.window, &path, cx);
+                                        }
+                                    }
+                                    1 => {
+                                        this.code = CodeState::Installing;
+                                        code_login::install(&ctx, cx);
+                                    }
+                                    _ => {
+                                        this.code = CodeState::Checking;
+                                        code_login::check(&ctx, cx);
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
     }
 
     fn sidebar(&self, p: Palette, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
@@ -788,9 +907,28 @@ fn title_from(text: &str) -> String {
     out
 }
 
+impl HasCode for ClaudeApp {
+    fn code(&mut self) -> &mut CodeState {
+        &mut self.code
+    }
+
+    fn wants_code(&self) -> bool {
+        !self.has_key
+    }
+
+    fn code_changed(&mut self, _cx: &mut Context<Self>) {
+        // Chats that never started pick up the new way to think.
+        for c in &mut self.chats {
+            if c.items.is_empty() {
+                c.agent = None;
+            }
+        }
+    }
+}
+
 impl Focusable for ClaudeApp {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.has_key {
+        if self.ready() {
             self.input.focus_handle(cx)
         } else {
             self.key_input.focus_handle(cx)
@@ -808,7 +946,7 @@ impl Render for ClaudeApp {
         let empty = chat.items.is_empty();
         let busy = chat.busy;
 
-        let main: gpui::AnyElement = if !self.has_key {
+        let main: gpui::AnyElement = if !self.ready() {
             self.render_setup(p, look, window, cx).into_any_element()
         } else if empty {
             let chip_hover = look.side_hover;
@@ -967,7 +1105,7 @@ impl Render for ClaudeApp {
             .flex()
             .bg(look.bg)
             .text_color(p.text)
-            .when(self.has_key, |d| d.child(self.sidebar(p, look, cx)))
+            .when(self.ready(), |d| d.child(self.sidebar(p, look, cx)))
             .child(main)
     }
 }
