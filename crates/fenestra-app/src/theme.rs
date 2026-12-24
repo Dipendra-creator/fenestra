@@ -33,6 +33,12 @@ pub struct AppSettings {
     pub show_hidden: bool,
     pub explorer_icons: bool,
     pub terminal_font_size: f32,
+    /// The Claude app's model.
+    pub claude_model: Option<String>,
+    /// What the assistant is called.
+    pub assistant_name: String,
+    /// The folder the assistant works in (home when unset).
+    pub assistant_dir: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -45,6 +51,9 @@ impl Default for AppSettings {
             show_hidden: false,
             explorer_icons: false,
             terminal_font_size: 14.0,
+            claude_model: None,
+            assistant_name: "Atlas".into(),
+            assistant_dir: None,
         }
     }
 }
@@ -158,10 +167,10 @@ impl Theme {
             on_accent: rgb(0x000000),
             accent_soft: Rgba { a: 0.18, ..acc },
             selection: Rgba { a: 0.35, ..acc },
-            taskbar: a(0x1c1c1c, 0.86),
-            start: a(0x242424, 0.94),
-            start_footer: a(0x1c1c1c, 0.9),
-            flyout: a(0x2c2c2c, 0.96),
+            taskbar: a(0x1c1c1c, 0.88),
+            start: a(0x202020, 0.91),
+            start_footer: a(0x1c1c1c, 0.55),
+            flyout: a(0x242424, 0.91),
             menu: a(0x2c2c2c, 0.98),
             smoke: a(0x000000, 0.3),
             shadow: a(0x000000, 0.45),
@@ -213,10 +222,10 @@ impl Theme {
             on_accent: rgb(0xffffff),
             accent_soft: Rgba { a: 0.12, ..acc },
             selection: Rgba { a: 0.25, ..acc },
-            taskbar: a(0xeeeeee, 0.86),
-            start: a(0xf2f2f2, 0.95),
-            start_footer: a(0xe9e9e9, 0.9),
-            flyout: a(0xf6f6f6, 0.97),
+            taskbar: a(0xf3f3f3, 0.86),
+            start: a(0xf3f3f3, 0.90),
+            start_footer: a(0xe9e9e9, 0.55),
+            flyout: a(0xf6f6f6, 0.90),
             menu: a(0xf9f9f9, 0.98),
             smoke: a(0x000000, 0.3),
             shadow: a(0x000000, 0.22),

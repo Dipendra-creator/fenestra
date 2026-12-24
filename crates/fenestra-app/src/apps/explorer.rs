@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use fenestra_core::archive::{self, ArchiveEntry, Format, MissingTool};
+use fenestra_core::extras::TrashItem;
 use fenestra_core::paths::{self, crumbs, file_name, join, parent};
 use fenestra_core::{Entry, EntryKind};
 use gpui::{
@@ -25,6 +27,80 @@ pub struct FileClipboard {
 }
 
 impl Global for FileClipboard {}
+
+/// The Recycle Bin's place in the history and the address bar.
+pub const RECYCLE: &str = "\u{1}recycle";
+
+/// A folder inside an archive, as a path Explorer can keep in its history.
+pub fn zip_path(file: &str, inner: &str) -> String {
+    format!("\u{2}{file}\u{2}{inner}")
+}
+
+/// Where a path points: a real folder, a folder inside an archive, or the bin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Loc {
+    Folder(String),
+    Archive { file: String, inner: String },
+    Recycle,
+}
+
+fn loc(path: &str) -> Loc {
+    if path == RECYCLE || path.starts_with(&format!("{RECYCLE}/")) {
+        Loc::Recycle
+    } else if let Some(rest) = path.strip_prefix('\u{2}') {
+        let (file, inner) = rest.split_once('\u{2}').unwrap_or((rest, ""));
+        Loc::Archive {
+            file: file.to_string(),
+            inner: inner.to_string(),
+        }
+    } else {
+        Loc::Folder(path.to_string())
+    }
+}
+
+/// Whether a file name is an archive Explorer opens like a folder.
+fn is_archive(name: &str) -> bool {
+    Format::detect(name).is_some()
+}
+
+/// Reads the dates archive tools and the bin print.
+fn parse_when(s: &str) -> u64 {
+    use chrono::{NaiveDateTime, TimeZone};
+    let s = s.trim().replace('T', " ");
+    for f in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%m-%d-%Y %H:%M",
+        "%d-%m-%Y %H:%M",
+    ] {
+        if let Ok(dt) = NaiveDateTime::parse_from_str(&s, f) {
+            if let Some(t) = chrono::Local.from_local_datetime(&dt).earliest() {
+                return t.timestamp().max(0) as u64;
+            }
+        }
+    }
+    0
+}
+
+fn virtual_entry(name: String, path: String, is_dir: bool, size: u64, modified: u64) -> Entry {
+    Entry {
+        name,
+        path,
+        kind: if is_dir {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        },
+        link_to_dir: false,
+        size,
+        modified,
+        mode: 0,
+        uid: 0,
+        gid: 0,
+        owner: String::new(),
+        group: String::new(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortBy {
@@ -51,6 +127,12 @@ pub struct Explorer {
     focus: FocusHandle,
     status: Option<String>,
     mounts: Vec<(String, String)>,
+    /// The archive open now, with everything in it.
+    archive: Option<(String, Vec<ArchiveEntry>)>,
+    /// The bin's items, when the bin is open.
+    trash: Vec<TrashItem>,
+    /// A program the open archive needs and the server lacks.
+    missing: Option<MissingTool>,
     _subs: Vec<gpui::Subscription>,
     _task: Option<Task<()>>,
 }
@@ -91,6 +173,9 @@ impl Explorer {
             focus,
             status: None,
             mounts: Vec::new(),
+            archive: None,
+            trash: Vec::new(),
+            missing: None,
             _subs: subs,
             _task: None,
         };
@@ -102,7 +187,28 @@ impl Explorer {
                 let _ = this.update(cx, |e, cx| {
                     e.mounts = disks
                         .into_iter()
-                        .map(|d| (d.mount.clone(), format!("{} ({})", d.mount, d.device)))
+                        .filter(|d| !d.mount.starts_with("/boot") && !d.mount.starts_with("/snap"))
+                        .map(|d| {
+                            let name = if d.mount == "/" {
+                                "System".to_string()
+                            } else {
+                                let n = file_name(&d.mount).to_string();
+                                let mut c = n.chars();
+                                match c.next() {
+                                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                                    None => n,
+                                }
+                            };
+                            let free = d.available;
+                            (
+                                d.mount.clone(),
+                                format!(
+                                    "{name} ({}) · {} free",
+                                    d.mount,
+                                    fenestra_core::parse::human_bytes(free)
+                                ),
+                            )
+                        })
                         .collect();
                     cx.notify();
                 });
@@ -115,37 +221,132 @@ impl Explorer {
     fn load(&mut self, path: String, cx: &mut Context<Self>) {
         self.loading = true;
         self.error = None;
+        self.missing = None;
         self.path = path.clone();
         self.renaming = None;
-        self.ctx.set_title(
-            if path == "/" {
-                "/".to_string()
-            } else {
-                file_name(&path).to_string()
-            },
-            cx,
-        );
-        let session = self.ctx.server.session.clone();
-        let fut = io(cx, async move { session.list_dir(&path).await });
-        self._task = Some(cx.spawn(async move |this, cx| {
-            let res = fut.await;
-            let _ = this.update(cx, |e, cx| {
-                e.loading = false;
-                match res {
-                    Ok(Ok(list)) => {
-                        e.entries = list;
-                        e.selected
-                            .retain(|p| e.entries.iter().any(|x| &x.path == p));
-                    }
-                    Ok(Err(err)) | Err(err) => {
-                        e.entries.clear();
-                        e.error = Some(friendly(&err.to_string()));
+        let title = match loc(&path) {
+            Loc::Recycle => "Recycle Bin".to_string(),
+            Loc::Archive { file, inner } if inner.is_empty() => file_name(&file).to_string(),
+            Loc::Archive { inner, .. } => file_name(&inner).to_string(),
+            Loc::Folder(p) if p == "/" => "/".to_string(),
+            Loc::Folder(p) => file_name(&p).to_string(),
+        };
+        self.ctx.set_title(title, cx);
+        match loc(&path) {
+            Loc::Folder(path) => {
+                let session = self.ctx.server.session.clone();
+                let fut = io(cx, async move { session.list_dir(&path).await });
+                self._task = Some(cx.spawn(async move |this, cx| {
+                    let res = fut.await;
+                    let _ = this.update(cx, |e, cx| {
+                        e.loading = false;
+                        match res {
+                            Ok(Ok(list)) => e.set_entries(list),
+                            Ok(Err(err)) | Err(err) => {
+                                e.entries.clear();
+                                e.error = Some(friendly(&err.to_string()));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            Loc::Recycle => {
+                let server = self.ctx.server.clone();
+                let fut = io(cx, async move { server.list_trash().await });
+                self._task = Some(cx.spawn(async move |this, cx| {
+                    let res = fut.await;
+                    let _ = this.update(cx, |e, cx| {
+                        e.loading = false;
+                        match res {
+                            Ok(Ok(items)) => {
+                                let list = items
+                                    .iter()
+                                    .map(|i| {
+                                        virtual_entry(
+                                            i.name(),
+                                            format!("{RECYCLE}/{}", i.id),
+                                            i.is_dir,
+                                            i.size,
+                                            parse_when(&i.deleted),
+                                        )
+                                    })
+                                    .collect();
+                                e.trash = items;
+                                e.set_entries(list);
+                            }
+                            Ok(Err(err)) | Err(err) => {
+                                e.entries.clear();
+                                e.error = Some(friendly(&err.to_string()));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            Loc::Archive { file, inner } => {
+                if let Some((f, all)) = &self.archive {
+                    if f == &file {
+                        let list = archive_rows(&file, all, &inner);
+                        self.loading = false;
+                        self.set_entries(list);
+                        cx.notify();
+                        return;
                     }
                 }
-                cx.notify();
-            });
-        }));
+                let server = self.ctx.server.clone();
+                let tools = self.ctx.tools.clone();
+                let f2 = file.clone();
+                let fut = io(cx, async move { server.list_archive(&tools, &f2).await });
+                self._task = Some(cx.spawn(async move |this, cx| {
+                    let res = fut.await;
+                    let _ = this.update(cx, |e, cx| {
+                        e.loading = false;
+                        match res {
+                            Ok(Ok(all)) => {
+                                let list = archive_rows(&file, &all, &inner);
+                                e.archive = Some((file.clone(), all));
+                                e.set_entries(list);
+                            }
+                            Ok(Err(err)) | Err(err) => {
+                                e.entries.clear();
+                                if let Some(m) = err.downcast_ref::<MissingTool>() {
+                                    e.missing = Some(m.clone());
+                                    e.error = Some(format!(
+                                        "Opening {} needs {}, which isn't on the server yet.",
+                                        file_name(&file),
+                                        m.program
+                                    ));
+                                } else {
+                                    e.error = Some(friendly(&err.to_string()));
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+        }
         cx.notify();
+    }
+
+    fn set_entries(&mut self, list: Vec<Entry>) {
+        self.entries = list;
+        let entries = &self.entries;
+        self.selected
+            .retain(|p| entries.iter().any(|x| &x.path == p));
+    }
+
+    fn here(&self) -> Loc {
+        loc(&self.path)
+    }
+
+    /// The real folder shown, if this isn't an archive or the bin.
+    fn folder(&self) -> Option<String> {
+        match self.here() {
+            Loc::Folder(p) => Some(p),
+            _ => None,
+        }
     }
 
     fn navigate(&mut self, path: String, cx: &mut Context<Self>) {
@@ -176,12 +377,30 @@ impl Explorer {
     }
 
     fn go_up(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = parent(&self.path) {
+        let up = match self.here() {
+            Loc::Folder(p) => parent(&p),
+            Loc::Recycle => Some(self.ctx.server.home.clone()),
+            Loc::Archive { file, inner } if inner.is_empty() => parent(&file),
+            Loc::Archive { file, inner } => Some(zip_path(
+                &file,
+                &inner
+                    .rsplit_once('/')
+                    .map(|(a, _)| a.to_string())
+                    .unwrap_or_default(),
+            )),
+        };
+        if let Some(p) = up {
             self.navigate(p, cx);
         }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        // Read archives again, in case they changed on the server.
+        if let Loc::Archive { file, .. } = self.here() {
+            if self.archive.as_ref().is_some_and(|(f, _)| f == &file) {
+                self.archive = None;
+            }
+        }
         let p = self.path.clone();
         self.load(p, cx);
     }
@@ -218,8 +437,25 @@ impl Explorer {
     }
 
     fn open_entry(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        match loc(&e.path) {
+            Loc::Recycle => {
+                self.restore(window, cx);
+                return;
+            }
+            Loc::Archive { file, inner } => {
+                if e.is_dir() {
+                    self.navigate(e.path.clone(), cx);
+                } else {
+                    self.open_from_archive(file, inner, window, cx);
+                }
+                return;
+            }
+            Loc::Folder(_) => {}
+        }
         if e.is_dir() {
             self.navigate(e.path.clone(), cx);
+        } else if is_archive(&e.name) {
+            self.navigate(zip_path(&e.path, ""), cx);
         } else if paths::is_image(&e.name) {
             self.ctx.open(Launch::Photos(e.path.clone()), window, cx);
         } else if paths::is_text_like(&e.name) || e.size < 2 * 1024 * 1024 {
@@ -286,7 +522,7 @@ impl Explorer {
     }
 
     fn create(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = self.path.clone();
+        let Some(dir) = self.folder() else { return };
         let ctx = self.ctx.clone();
         let this = cx.entity().downgrade();
         let (title, initial) = if folder {
@@ -348,6 +584,9 @@ impl Explorer {
     }
 
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder().is_none() {
+            return;
+        }
         let Some(path) = self.selected_paths().into_iter().next() else {
             return;
         };
@@ -413,7 +652,7 @@ impl Explorer {
         let this = cx.entity().downgrade();
         let d = Dialog::confirm(
             format!("Delete {what}?"),
-            "This deletes them from the server for good. Linux servers have no Recycle Bin.",
+            "This deletes them from the server for good. They don't go to the Recycle Bin.",
             "Delete",
             move |_, cx| {
                 let s = ctx.server.session.clone();
@@ -443,7 +682,428 @@ impl Explorer {
         self.ctx.dialog(d, window, cx);
     }
 
+    // ----- archives -----
+
+    /// Opens a file from inside an archive: copies it out to a scratch
+    /// folder on the server and opens that copy, as Windows does.
+    fn open_from_archive(
+        &mut self,
+        file: String,
+        inner: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server = self.ctx.server.clone();
+        let tools = self.ctx.tools.clone();
+        let name = file_name(&inner).to_string();
+        let ctx = self.ctx.clone();
+        self.status = Some(format!("Opening {name}…"));
+        let fut = io(cx, async move {
+            let dir = server
+                .session
+                .exec("d=$(mktemp -d /tmp/fenestra-open.XXXXXX) && echo \"$d\"")
+                .await?
+                .into_result()?;
+            let dir = dir.trim().to_string();
+            server
+                .extract_items(&tools, &file, &[(inner.clone(), false)], &dir)
+                .await?;
+            anyhow::Ok(join(&dir, file_name(&inner)))
+        });
+        let weak = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+            let _ = this.update(cx, |e, cx| {
+                e.status = None;
+                match res {
+                    Ok(Ok(path)) => {
+                        let ctx = e.ctx.clone();
+                        let _ = weak.update(cx, |_, window, cx| {
+                            let launch = if paths::is_image(&name) {
+                                Launch::Photos(path)
+                            } else {
+                                Launch::Notepad(Some(path))
+                            };
+                            ctx.open(launch, window, cx);
+                        });
+                    }
+                    Ok(Err(err)) | Err(err) => ctx.toast(
+                        ToastKind::Error,
+                        format!("Couldn't open {name}"),
+                        friendly(&err.to_string()),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Extract all: unpacks the archive into a new folder next to it and
+    /// opens that folder.
+    fn extract_all(&mut self, file: String, cx: &mut Context<Self>) {
+        let server = self.ctx.server.clone();
+        let tools = self.ctx.tools.clone();
+        let ctx = self.ctx.clone();
+        let name = file_name(&file).to_string();
+        self.status = Some(format!("Extracting {name}…"));
+        let f2 = file.clone();
+        let fut = io(cx, async move { server.extract_all(&tools, &f2).await });
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+            let _ = this.update(cx, |e, cx| {
+                e.status = None;
+                match res {
+                    Ok(Ok(dest)) => {
+                        ctx.toast(
+                            ToastKind::Success,
+                            format!("Extracted {name}"),
+                            format!("Everything is in {dest}."),
+                            cx,
+                        );
+                        e.navigate(dest, cx);
+                    }
+                    Ok(Err(err)) | Err(err) => e.archive_failed(err, "Couldn't extract it", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Packs the selected items into a new archive in this folder.
+    fn compress(&mut self, format: Format, cx: &mut Context<Self>) {
+        let Some(dir) = self.folder() else { return };
+        let names: Vec<String> = self
+            .selected_paths()
+            .iter()
+            .map(|p| file_name(p).to_string())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let base = if names.len() == 1 {
+            let n = &names[0];
+            match Format::detect(n) {
+                Some(f) => f.stem(n),
+                None => match n.rfind('.') {
+                    Some(i)
+                        if i > 0 && !self.entries.iter().any(|e| e.name == *n && e.is_dir()) =>
+                    {
+                        n[..i].to_string()
+                    }
+                    _ => n.clone(),
+                },
+            }
+        } else if dir == "/" {
+            "Archive".to_string()
+        } else {
+            file_name(&dir).to_string()
+        };
+        let server = self.ctx.server.clone();
+        let tools = self.ctx.tools.clone();
+        self.status = Some(format!("Compressing to {}…", format.short()));
+        let fut = io(cx, async move {
+            server.compress(&tools, &dir, &names, &base, format).await
+        });
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+            let _ = this.update(cx, |e, cx| {
+                e.status = None;
+                match res {
+                    Ok(Ok(out)) => {
+                        e.selected = [out].into();
+                        e.refresh(cx);
+                    }
+                    Ok(Err(err)) | Err(err) => e.archive_failed(err, "Couldn't compress it", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Shows why an archive job failed. A missing program gets an offer to
+    /// install it.
+    fn archive_failed(&mut self, err: anyhow::Error, title: &str, cx: &mut Context<Self>) {
+        if let Some(m) = err.downcast_ref::<MissingTool>() {
+            self.missing = Some(m.clone());
+            self.offer_install(m.clone(), cx);
+        } else {
+            self.ctx.toast(
+                ToastKind::Error,
+                title.to_string(),
+                friendly(&err.to_string()),
+                cx,
+            );
+        }
+    }
+
+    fn offer_install(&mut self, tool: MissingTool, cx: &mut Context<Self>) {
+        let ctx = self.ctx.clone();
+        let this = cx.entity().downgrade();
+        let d = Dialog::confirm(
+            format!("Install {} on the server?", tool.program),
+            format!(
+                "{} isn't on the server yet. Fenestra can install the {} package with apt. It asks for admin permission first.",
+                tool.program, tool.package
+            ),
+            "Install",
+            move |_, cx| {
+                let (ctx, this, tool) = (ctx.clone(), this.clone(), tool.clone());
+                let server = ctx.server.clone();
+                let tools = ctx.tools.clone();
+                ctx.toast(
+                    ToastKind::Info,
+                    format!("Installing {}…", tool.program),
+                    "This can take a minute.",
+                    cx,
+                );
+                cx.spawn(async move |cx| {
+                    let reason = format!("Install {} with apt", tool.package);
+                    let res = ui::admin(&ctx, &reason, cx, || {
+                        let (server, tools, tool) = (server.clone(), tools.clone(), tool.clone());
+                        async move { server.install_tool(&tools, &tool).await }
+                    })
+                    .await;
+                    let _ = this.update(cx, |e, cx| match res {
+                        Ok(()) => {
+                            ctx.toast(
+                                ToastKind::Success,
+                                format!("{} is installed", tool.program),
+                                "Try that again now.",
+                                cx,
+                            );
+                            e.missing = None;
+                            e.refresh(cx);
+                        }
+                        Err(err) if ui::is_cancelled(&err) => {}
+                        Err(err) => ctx.toast(
+                            ToastKind::Error,
+                            format!("Couldn't install {}", tool.program),
+                            err.to_string(),
+                            cx,
+                        ),
+                    });
+                })
+                .detach();
+            },
+        );
+        self.ctx.dialog_app(d, cx);
+    }
+
+    // ----- recycle bin -----
+
+    fn selected_trash(&self) -> Vec<TrashItem> {
+        let sel = self.selected_paths();
+        self.trash
+            .iter()
+            .filter(|i| sel.contains(&format!("{RECYCLE}/{}", i.id)))
+            .cloned()
+            .collect()
+    }
+
+    fn restore(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.selected_trash();
+        self.restore_items(items, cx);
+    }
+
+    fn restore_items(&mut self, items: Vec<TrashItem>, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+        let server = self.ctx.server.clone();
+        let ctx = self.ctx.clone();
+        let n = items.len();
+        let fut = io(cx, async move { server.restore(&items).await });
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+            let _ = this.update(cx, |e, cx| {
+                match res {
+                    Ok(Ok(())) => ctx.toast(
+                        ToastKind::Success,
+                        if n == 1 {
+                            "Restored 1 item".to_string()
+                        } else {
+                            format!("Restored {n} items")
+                        },
+                        "They're back where they were.",
+                        cx,
+                    ),
+                    Ok(Err(err)) | Err(err) => ctx.toast(
+                        ToastKind::Error,
+                        "Couldn't restore everything",
+                        friendly(&err.to_string()),
+                        cx,
+                    ),
+                }
+                e.selected.clear();
+                e.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = self.ctx.clone();
+        let this = cx.entity().downgrade();
+        let d = Dialog::confirm(
+            "Empty the Recycle Bin?",
+            "Everything in it is deleted for good.",
+            "Empty Recycle Bin",
+            move |_, cx| {
+                let server = ctx.server.clone();
+                let fut = io(cx, async move { server.delete_from_trash(&[]).await });
+                let (this, ctx) = (this.clone(), ctx.clone());
+                cx.spawn(async move |cx| {
+                    let res = fut.await;
+                    let _ = this.update(cx, |e, cx| {
+                        if let Ok(Err(err)) | Err(err) = res {
+                            ctx.toast(
+                                ToastKind::Error,
+                                "Couldn't empty it",
+                                friendly(&err.to_string()),
+                                cx,
+                            );
+                        }
+                        e.refresh(cx);
+                    });
+                })
+                .detach();
+            },
+        )
+        .danger();
+        self.ctx.dialog(d, window, cx);
+    }
+
+    /// Delete key: to the Recycle Bin. Shift+Delete, or Delete inside the
+    /// bin: gone for good, after a question.
+    fn delete_or_trash(&mut self, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.here() {
+            Loc::Archive { .. } => {
+                self.ctx.toast(
+                    ToastKind::Info,
+                    "Archives are read-only here",
+                    "Extract it first to change what's inside.",
+                    cx,
+                );
+            }
+            Loc::Recycle => {
+                let items = self.selected_trash();
+                if items.is_empty() {
+                    return;
+                }
+                let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+                let what = if ids.len() == 1 {
+                    format!("\"{}\"", items[0].name())
+                } else {
+                    format!("these {} items", ids.len())
+                };
+                let ctx = self.ctx.clone();
+                let this = cx.entity().downgrade();
+                let d = Dialog::confirm(
+                    format!("Delete {what} for good?"),
+                    "They can't be restored after this.",
+                    "Delete",
+                    move |_, cx| {
+                        let server = ctx.server.clone();
+                        let ids = ids.clone();
+                        let fut = io(cx, async move { server.delete_from_trash(&ids).await });
+                        let (this, ctx) = (this.clone(), ctx.clone());
+                        cx.spawn(async move |cx| {
+                            let res = fut.await;
+                            let _ = this.update(cx, |e, cx| {
+                                if let Ok(Err(err)) | Err(err) = res {
+                                    ctx.toast(
+                                        ToastKind::Error,
+                                        "Couldn't delete it",
+                                        friendly(&err.to_string()),
+                                        cx,
+                                    );
+                                }
+                                e.selected.clear();
+                                e.refresh(cx);
+                            });
+                        })
+                        .detach();
+                    },
+                )
+                .danger();
+                self.ctx.dialog(d, window, cx);
+            }
+            Loc::Folder(_) if permanent => self.delete(window, cx),
+            Loc::Folder(_) => {
+                let paths = self.selected_paths();
+                if paths.is_empty() {
+                    return;
+                }
+                let server = self.ctx.server.clone();
+                let ctx = self.ctx.clone();
+                let p2 = paths.clone();
+                let fut = io(cx, async move { server.trash(&p2).await });
+                cx.spawn_in(window, async move |this, cx| {
+                    let res = fut.await;
+                    let _ = this.update_in(cx, |e, window, cx| {
+                        match res {
+                            Ok(Ok(())) => {
+                                e.selected.clear();
+                                ctx.bin_changed(cx);
+                            }
+                            Ok(Err(err)) | Err(err) => {
+                                // Some places can't be moved to the bin (no
+                                // permission, another disk). Offer the real delete.
+                                let reason = friendly(&err.to_string());
+                                let this = cx.entity().downgrade();
+                                let ctx2 = ctx.clone();
+                                let d = Dialog::confirm(
+                                    "Delete for good instead?",
+                                    format!("This couldn't go to the Recycle Bin. {reason}"),
+                                    "Delete for good",
+                                    move |_, cx| {
+                                        let s = ctx2.server.session.clone();
+                                        let p = paths.clone();
+                                        let fut = io(cx, async move { s.remove(&p).await });
+                                        let (this, ctx2) = (this.clone(), ctx2.clone());
+                                        cx.spawn(async move |cx| {
+                                            let res = fut.await;
+                                            let _ = this.update(cx, |e, cx| {
+                                                if let Ok(Err(err)) | Err(err) = res {
+                                                    ctx2.toast(
+                                                        ToastKind::Error,
+                                                        "Couldn't delete everything",
+                                                        friendly(&err.to_string()),
+                                                        cx,
+                                                    );
+                                                }
+                                                e.selected.clear();
+                                                e.refresh(cx);
+                                            });
+                                        })
+                                        .detach();
+                                    },
+                                )
+                                .danger();
+                                ctx.dialog(d, window, cx);
+                            }
+                        }
+                        e.refresh(cx);
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
     fn clip(&mut self, cut: bool, cx: &mut Context<Self>) {
+        match self.here() {
+            Loc::Recycle => return,
+            Loc::Archive { .. } if cut => return,
+            _ => {}
+        }
         let paths = self.selected_paths();
         if !paths.is_empty() {
             cx.set_global(FileClipboard { paths, cut });
@@ -456,7 +1116,59 @@ impl Explorer {
         if clip.paths.is_empty() {
             return;
         }
-        let dest = self.path.clone();
+        let Some(dest) = self.folder() else {
+            self.ctx.toast(
+                ToastKind::Info,
+                "Can't paste here",
+                "Paste into a folder. Archives here are read-only.",
+                cx,
+            );
+            return;
+        };
+        let ctx = self.ctx.clone();
+        // Items copied from inside an archive come out of it on paste.
+        if let Some(Loc::Archive { file, .. }) = clip.paths.first().map(|p| loc(p)) {
+            let all = self
+                .archive
+                .as_ref()
+                .filter(|(f, _)| f == &file)
+                .map(|(_, a)| a.clone());
+            let items: Vec<(String, bool)> = clip
+                .paths
+                .iter()
+                .filter_map(|p| match loc(p) {
+                    Loc::Archive { inner, .. } => {
+                        let is_dir = all.as_ref().is_some_and(|a| {
+                            a.iter().any(|e| {
+                                (e.path == inner && e.is_dir)
+                                    || e.path.starts_with(&format!("{inner}/"))
+                            })
+                        });
+                        Some((inner, is_dir))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let server = self.ctx.server.clone();
+            let tools = self.ctx.tools.clone();
+            self.status = Some("Extracting…".into());
+            let fut = io(cx, async move {
+                server.extract_items(&tools, &file, &items, &dest).await
+            });
+            cx.spawn(async move |this, cx| {
+                let res = fut.await;
+                let _ = this.update(cx, |e, cx| {
+                    e.status = None;
+                    if let Ok(Err(err)) | Err(err) = res {
+                        e.archive_failed(err, "Couldn't copy it out", cx);
+                    }
+                    e.refresh(cx);
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         let s = self.ctx.server.session.clone();
         let fut = io(cx, async move {
             if clip.cut {
@@ -465,7 +1177,6 @@ impl Explorer {
                 s.copy_into(&clip.paths, &dest).await
             }
         });
-        let ctx = self.ctx.clone();
         let cut = cx.global::<FileClipboard>().cut;
         self.status = Some(if cut {
             "Moving…".into()
@@ -512,7 +1223,7 @@ impl Explorer {
     }
 
     fn upload(&mut self, files: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        let dest = self.path.clone();
+        let Some(dest) = self.folder() else { return };
         let s = self.ctx.server.session.clone();
         let count = files.len();
         let ctx = self.ctx.clone();
@@ -561,9 +1272,14 @@ impl Explorer {
     }
 
     fn open_terminal_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = match self.here() {
+            Loc::Folder(p) => p,
+            Loc::Archive { file, .. } => parent(&file).unwrap_or_else(|| "/".into()),
+            Loc::Recycle => self.ctx.server.home.clone(),
+        };
         self.ctx.open(
             Launch::Terminal {
-                dir: Some(self.path.clone()),
+                dir: Some(dir),
                 command: None,
             },
             window,
@@ -572,16 +1288,28 @@ impl Explorer {
     }
 
     fn properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(here) = self.folder().or_else(|| match self.here() {
+            Loc::Archive { file, .. } => Some(file),
+            _ => None,
+        }) else {
+            return;
+        };
         let p = self
             .selected_paths()
             .into_iter()
             .next()
-            .unwrap_or_else(|| self.path.clone());
+            .filter(|p| matches!(loc(p), Loc::Folder(_)))
+            .unwrap_or(here);
         self.ctx.open(Launch::Properties(p), window, cx);
     }
 
     fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextInput::new(cx).with_text(self.path.clone()));
+        let start = match self.here() {
+            Loc::Folder(p) => p,
+            Loc::Archive { file, .. } => file,
+            Loc::Recycle => "Recycle Bin".into(),
+        };
+        let input = cx.new(|cx| TextInput::new(cx).with_text(start));
         input.update(cx, |i, cx| i.select_all_text(cx));
         input.focus_handle(cx).focus(window);
         let sub = cx.subscribe_in(&input, window, |this, input, ev, window, cx| match ev {
@@ -592,7 +1320,9 @@ impl Explorer {
                 }
                 this.address = None;
                 this.focus.focus(window);
-                if p.starts_with('/') {
+                if p.eq_ignore_ascii_case("recycle bin") || p.eq_ignore_ascii_case("trash") {
+                    this.navigate(RECYCLE.into(), cx);
+                } else if p.starts_with('/') {
                     this.navigate(p, cx);
                 }
                 cx.notify();
@@ -618,12 +1348,13 @@ impl Explorer {
         let k = &e.keystroke;
         let cmd = k.modifiers.control || k.modifiers.platform;
         match k.key.as_str() {
-            "delete" => self.delete(window, cx),
+            "delete" => self.delete_or_trash(k.modifiers.shift, window, cx),
             "f2" => self.start_rename(window, cx),
             "f5" => self.refresh(cx),
             "backspace" => self.go_up(cx),
             "left" if k.modifiers.alt => self.go_back(cx),
             "right" if k.modifiers.alt => self.go_forward(cx),
+            "z" if cmd && matches!(self.here(), Loc::Recycle) => self.restore(window, cx),
             "enter" => {
                 if let Some(p) = self.selected_paths().into_iter().next() {
                     if let Some(entry) = self.entries.iter().find(|x| x.path == p).cloned() {
@@ -657,6 +1388,55 @@ impl Explorer {
         let one = sel.len() == 1;
         let first = sel.first().cloned().unwrap_or_default();
         let is_dir = self.entries.iter().any(|e| e.path == first && e.is_dir());
+        match self.here() {
+            Loc::Recycle => {
+                let items = vec![
+                    MenuItem::new("Restore", "undo", w(|e, w, cx| e.restore(w, cx))),
+                    MenuItem::separator(),
+                    MenuItem::new(
+                        "Delete for good",
+                        "delete",
+                        w(|e, w, cx| e.delete_or_trash(true, w, cx)),
+                    )
+                    .shortcut("Del")
+                    .danger(),
+                ];
+                self.ctx.menu(pos, items, cx);
+                return;
+            }
+            Loc::Archive { file, .. } => {
+                let f = file.clone();
+                let items = vec![
+                    MenuItem::new(
+                        "Open",
+                        if is_dir { "folder" } else { "note" },
+                        w(|e, w, cx| {
+                            if let Some(p) = e.selected_paths().into_iter().next() {
+                                if let Some(entry) = e.entries.iter().find(|x| x.path == p).cloned()
+                                {
+                                    e.open_entry(&entry, w, cx);
+                                }
+                            }
+                        }),
+                    )
+                    .enabled(one),
+                    MenuItem::new("Copy", "copy", w(|e, _, cx| e.clip(false, cx)))
+                        .shortcut("Ctrl+C"),
+                    MenuItem::separator(),
+                    MenuItem::new("Extract all…", "extract", {
+                        let this = this.clone();
+                        move |_, cx| {
+                            let f = f.clone();
+                            let _ = this.update(cx, |e, cx| e.extract_all(f, cx));
+                        }
+                    }),
+                ];
+                self.ctx.menu(pos, items, cx);
+                return;
+            }
+            Loc::Folder(_) => {}
+        }
+        let archive_one = one && !is_dir && is_archive(file_name(&first));
         let ctx = self.ctx.clone();
         let (c1, c2, c3) = (ctx.clone(), ctx.clone(), ctx.clone());
         let (f1, f2, f3) = (first.clone(), first.clone(), first.clone());
@@ -695,13 +1475,44 @@ impl Explorer {
             })
             .enabled(one),
             MenuItem::separator(),
+            MenuItem::new("Extract all…", "extract", {
+                let this = this.clone();
+                let f = first.clone();
+                move |_, cx| {
+                    let f = f.clone();
+                    let _ = this.update(cx, |e, cx| e.extract_all(f, cx));
+                }
+            })
+            .enabled(archive_one),
+            MenuItem::new(
+                "Compress to ZIP file",
+                "compress",
+                w(|e, _, cx| e.compress(Format::Zip, cx)),
+            ),
+            MenuItem::new(
+                "Compress to 7z file",
+                "compress",
+                w(|e, _, cx| e.compress(Format::SevenZip, cx)),
+            ),
+            MenuItem::new(
+                "Compress to TAR.GZ file",
+                "compress",
+                w(|e, _, cx| e.compress(Format::TarGz, cx)),
+            ),
+            MenuItem::separator(),
             MenuItem::new("Cut", "cut", w(|e, _, cx| e.clip(true, cx))).shortcut("Ctrl+X"),
             MenuItem::new("Copy", "copy", w(|e, _, cx| e.clip(false, cx))).shortcut("Ctrl+C"),
             MenuItem::new("Rename", "rename", w(|e, w, cx| e.start_rename(w, cx)))
                 .shortcut("F2")
                 .enabled(one),
-            MenuItem::new("Delete", "delete", w(|e, w, cx| e.delete(w, cx)))
-                .shortcut("Del")
+            MenuItem::new(
+                "Delete",
+                "bin",
+                w(|e, w, cx| e.delete_or_trash(false, w, cx)),
+            )
+            .shortcut("Del"),
+            MenuItem::new("Delete for good", "delete", w(|e, w, cx| e.delete(w, cx)))
+                .shortcut("Shift+Del")
                 .danger(),
             MenuItem::separator(),
             MenuItem::new("Download", "download", move |_, cx| {
@@ -725,6 +1536,43 @@ impl Explorer {
             }
         };
         let can_paste = !cx.global::<FileClipboard>().paths.is_empty();
+        match self.here() {
+            Loc::Recycle => {
+                let items = vec![
+                    MenuItem::new("Refresh", "refresh", w(|e, _, cx| e.refresh(cx))).shortcut("F5"),
+                    MenuItem::separator(),
+                    MenuItem::new(
+                        "Restore all items",
+                        "undo",
+                        w(|e, _, cx| {
+                            let all = e.trash.clone();
+                            e.restore_items(all, cx)
+                        }),
+                    )
+                    .enabled(!self.trash.is_empty()),
+                    MenuItem::new("Empty Recycle Bin", "bin", w(|e, w, cx| e.empty_bin(w, cx)))
+                        .enabled(!self.trash.is_empty())
+                        .danger(),
+                ];
+                self.ctx.menu(pos, items, cx);
+                return;
+            }
+            Loc::Archive { file, .. } => {
+                let items = vec![
+                    MenuItem::new("Refresh", "refresh", w(|e, _, cx| e.refresh(cx))).shortcut("F5"),
+                    MenuItem::new("Extract all…", "extract", {
+                        let this = this.clone();
+                        move |_, cx| {
+                            let f = file.clone();
+                            let _ = this.update(cx, |e, cx| e.extract_all(f, cx));
+                        }
+                    }),
+                ];
+                self.ctx.menu(pos, items, cx);
+                return;
+            }
+            Loc::Folder(_) => {}
+        }
         let items = vec![
             MenuItem::new("Refresh", "refresh", w(|e, _, cx| e.refresh(cx))).shortcut("F5"),
             MenuItem::separator(),
@@ -764,6 +1612,21 @@ impl Explorer {
         ];
         self.ctx.menu(pos, items, cx);
     }
+}
+
+fn archive_rows(file: &str, all: &[ArchiveEntry], inner: &str) -> Vec<Entry> {
+    archive::children(all, inner)
+        .into_iter()
+        .map(|c| {
+            virtual_entry(
+                c.name().to_string(),
+                zip_path(file, &c.path),
+                c.is_dir,
+                c.size,
+                c.modified.as_deref().map(parse_when).unwrap_or(0),
+            )
+        })
+        .collect()
 }
 
 fn download(ctx: AppCtx, paths: Vec<String>, cx: &mut App) {
@@ -884,10 +1747,35 @@ impl Render for Explorer {
                 .border_color(t.control_border)
                 .overflow_hidden()
                 .text_size(px(13.))
-                .child(icon("server", 16.))
+                .child(icon(
+                    match self.here() {
+                        Loc::Recycle => "recycle-empty",
+                        Loc::Archive { .. } => "file-zip",
+                        Loc::Folder(_) => "server",
+                    },
+                    16.,
+                ))
                 .child(glyph("chevron-right", 12., t.text_muted))
                 .on_click(cx.listener(|this, _, w, cx| this.edit_address(w, cx)));
-            let all = crumbs(&self.path);
+            let all: Vec<(String, String)> = match self.here() {
+                Loc::Folder(p) => crumbs(&p),
+                Loc::Recycle => vec![("Recycle Bin".to_string(), RECYCLE.to_string())],
+                Loc::Archive { file, inner } => {
+                    let mut v = crumbs(&file);
+                    if let Some(last) = v.last_mut() {
+                        last.1 = zip_path(&file, "");
+                    }
+                    let mut acc = String::new();
+                    for part in inner.split('/').filter(|x| !x.is_empty()) {
+                        if !acc.is_empty() {
+                            acc.push('/');
+                        }
+                        acc.push_str(part);
+                        v.push((part.to_string(), zip_path(&file, &acc)));
+                    }
+                    v
+                }
+            };
             let skip = all.len().saturating_sub(6);
             for (i, (name, p)) in all.into_iter().enumerate().skip(skip) {
                 let label = if name == "/" {
@@ -930,7 +1818,7 @@ impl Render for Explorer {
                     .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
             )
             .child(
-                nav("nav-up", "up", self.path != "/")
+                nav("nav-up", "up", self.path != "/" && self.path != RECYCLE)
                     .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
             )
             .child(
@@ -946,9 +1834,17 @@ impl Render for Explorer {
                     .child(ui::text_box(&self.search, window, cx).w_full()),
             );
 
-        // Command bar.
+        // Command bar: what you can do depends on where you are.
         let sep = || div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(t.stroke_strong);
-        let commands = div()
+        let here = self.here();
+        let first_sel = self.selected_paths().into_iter().next();
+        let sel_archive = one
+            && first_sel.as_ref().is_some_and(|p| {
+                self.entries
+                    .iter()
+                    .any(|e| &e.path == p && !e.is_dir() && is_archive(&e.name))
+            });
+        let mut commands = div()
             .h(px(48.))
             .px(px(12.))
             .flex()
@@ -956,51 +1852,142 @@ impl Render for Explorer {
             .gap(px(2.))
             .bg(t.layer)
             .border_b_1()
-            .border_color(t.stroke)
-            .child(
-                tool_button("cmd-new", "new-folder", "New folder", &t, true)
-                    .on_click(cx.listener(|this, _, w, cx| this.new_folder(w, cx))),
-            )
-            .child(
-                tool_button("cmd-new-file", "new-file", "New file", &t, true)
-                    .on_click(cx.listener(|this, _, w, cx| this.create(false, w, cx))),
-            )
-            .child(sep())
-            .child(
-                tool_button("cmd-cut", "cut", "", &t, has_sel)
-                    .on_click(cx.listener(|this, _, _, cx| this.clip(true, cx))),
-            )
-            .child(
-                tool_button("cmd-copy", "copy", "", &t, has_sel)
-                    .on_click(cx.listener(|this, _, _, cx| this.clip(false, cx))),
-            )
-            .child(
-                tool_button("cmd-paste", "paste", "", &t, can_paste)
-                    .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
-            )
-            .child(
-                tool_button("cmd-rename", "rename", "", &t, one)
-                    .on_click(cx.listener(|this, _, w, cx| this.start_rename(w, cx))),
-            )
-            .child(
-                tool_button("cmd-delete", "delete", "", &t, has_sel)
-                    .on_click(cx.listener(|this, _, w, cx| this.delete(w, cx))),
-            )
-            .child(sep())
-            .child(
-                tool_button("cmd-up", "upload", "Upload", &t, true)
-                    .on_click(cx.listener(|this, _, _, cx| this.upload_dialog(cx))),
-            )
-            .child(
-                tool_button("cmd-down", "download", "Download", &t, has_sel).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let paths = this.selected_paths();
-                        if !paths.is_empty() {
-                            download(this.ctx.clone(), paths, cx);
-                        }
-                    },
-                )),
-            )
+            .border_color(t.stroke);
+        commands = match &here {
+            Loc::Recycle => commands
+                .child(
+                    tool_button(
+                        "cmd-empty",
+                        "bin",
+                        "Empty Recycle Bin",
+                        &t,
+                        !self.trash.is_empty(),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.empty_bin(w, cx))),
+                )
+                .child(sep())
+                .child(
+                    tool_button("cmd-restore", "undo", "Restore", &t, has_sel)
+                        .on_click(cx.listener(|this, _, w, cx| this.restore(w, cx))),
+                )
+                .child(
+                    tool_button(
+                        "cmd-restore-all",
+                        "undo",
+                        "Restore all",
+                        &t,
+                        !self.trash.is_empty(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let all = this.trash.clone();
+                        this.restore_items(all, cx)
+                    })),
+                )
+                .child(
+                    tool_button("cmd-delete", "delete", "Delete", &t, has_sel)
+                        .on_click(cx.listener(|this, _, w, cx| this.delete_or_trash(true, w, cx))),
+                ),
+            Loc::Archive { file, .. } => {
+                let f = file.clone();
+                commands
+                    .child(
+                        tool_button("cmd-extract", "extract", "Extract all", &t, true).on_click(
+                            cx.listener(move |this, _, _, cx| this.extract_all(f.clone(), cx)),
+                        ),
+                    )
+                    .child(sep())
+                    .child(
+                        tool_button("cmd-copy", "copy", "Copy", &t, has_sel)
+                            .on_click(cx.listener(|this, _, _, cx| this.clip(false, cx))),
+                    )
+                    .child(
+                        div()
+                            .ml(px(8.))
+                            .text_size(px(12.))
+                            .text_color(t.text_muted)
+                            .child("Copy items, then paste them into any folder to take them out."),
+                    )
+            }
+            Loc::Folder(_) => {
+                let c =
+                    commands
+                        .child(
+                            tool_button("cmd-new", "new-folder", "New folder", &t, true)
+                                .on_click(cx.listener(|this, _, w, cx| this.new_folder(w, cx))),
+                        )
+                        .child(
+                            tool_button("cmd-new-file", "new-file", "New file", &t, true)
+                                .on_click(cx.listener(|this, _, w, cx| this.create(false, w, cx))),
+                        )
+                        .child(sep())
+                        .child(
+                            tool_button("cmd-cut", "cut", "", &t, has_sel)
+                                .on_click(cx.listener(|this, _, _, cx| this.clip(true, cx))),
+                        )
+                        .child(
+                            tool_button("cmd-copy", "copy", "", &t, has_sel)
+                                .on_click(cx.listener(|this, _, _, cx| this.clip(false, cx))),
+                        )
+                        .child(
+                            tool_button("cmd-paste", "paste", "", &t, can_paste)
+                                .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+                        )
+                        .child(
+                            tool_button("cmd-rename", "rename", "", &t, one)
+                                .on_click(cx.listener(|this, _, w, cx| this.start_rename(w, cx))),
+                        )
+                        .child(tool_button("cmd-delete", "bin", "", &t, has_sel).on_click(
+                            cx.listener(|this, _, w, cx| this.delete_or_trash(false, w, cx)),
+                        ))
+                        .child(sep());
+                let c = if sel_archive {
+                    let f = first_sel.clone().unwrap_or_default();
+                    c.child(
+                        tool_button("cmd-extract", "extract", "Extract all", &t, true).on_click(
+                            cx.listener(move |this, _, _, cx| this.extract_all(f.clone(), cx)),
+                        ),
+                    )
+                } else {
+                    c.child(
+                        tool_button("cmd-zip", "compress", "Compress", &t, has_sel).on_click(
+                            cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                let pos = ev.position();
+                                let this2 = cx.entity().downgrade();
+                                let item = |label: &'static str, f: Format| {
+                                    let this2 = this2.clone();
+                                    MenuItem::new(label, "compress", move |_, cx| {
+                                        let _ = this2.update(cx, |e, cx| e.compress(f, cx));
+                                    })
+                                };
+                                let items = vec![
+                                    item("ZIP file", Format::Zip),
+                                    item("7z file", Format::SevenZip),
+                                    item("TAR.GZ file", Format::TarGz),
+                                    item("TAR.XZ file", Format::TarXz),
+                                ];
+                                this.ctx.menu(pos, items, cx);
+                            }),
+                        ),
+                    )
+                };
+                c.child(sep())
+                    .child(
+                        tool_button("cmd-up", "upload", "Upload", &t, true)
+                            .on_click(cx.listener(|this, _, _, cx| this.upload_dialog(cx))),
+                    )
+                    .child(
+                        tool_button("cmd-down", "download", "Download", &t, has_sel).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let paths = this.selected_paths();
+                                if !paths.is_empty() {
+                                    download(this.ctx.clone(), paths, cx);
+                                }
+                            }),
+                        ),
+                    )
+            }
+        };
+        let commands = commands
             .child(sep())
             .child(
                 tool_button(
@@ -1014,35 +2001,50 @@ impl Render for Explorer {
                     crate::app::update_settings(cx, |s| s.explorer_icons = !s.explorer_icons)
                 })),
             )
-            .child(
-                tool_button("cmd-term", "terminal", "Open in Terminal", &t, true)
-                    .on_click(cx.listener(|this, _, w, cx| this.open_terminal_here(w, cx))),
-            )
+            .when(matches!(here, Loc::Folder(_)), |d| {
+                d.child(
+                    tool_button("cmd-term", "terminal", "Open in Terminal", &t, true)
+                        .on_click(cx.listener(|this, _, w, cx| this.open_terminal_here(w, cx))),
+                )
+            })
             .child(div().flex_1())
-            .child(
-                tool_button("cmd-props", "info", "Details", &t, true)
-                    .on_click(cx.listener(|this, _, w, cx| this.properties(w, cx))),
-            );
+            .when(!matches!(here, Loc::Recycle), |d| {
+                d.child(
+                    tool_button("cmd-props", "info", "Details", &t, true)
+                        .on_click(cx.listener(|this, _, w, cx| this.properties(w, cx))),
+                )
+            });
 
-        // Navigation pane.
+        // Navigation pane: quick places, the server's folders, its drives.
         let home = self.ctx.server.home.clone();
-        let mut places: Vec<(String, &'static str, String)> = vec![
-            ("Home".into(), "home", home),
-            (self.ctx.server.info.hostname.clone(), "server", "/".into()),
-            ("etc".into(), "folder", "/etc".into()),
-            ("Logs".into(), "file-log", "/var/log".into()),
-            ("www".into(), "folder", "/var/www".into()),
-            ("tmp".into(), "folder", "/tmp".into()),
+        enum Nav {
+            Head(&'static str),
+            Place(String, &'static str, String),
+        }
+        let mut places: Vec<Nav> = vec![
+            Nav::Place("Home".into(), "home", home.clone()),
+            Nav::Place("Desktop".into(), "desktop-folder", join(&home, "Desktop")),
+            Nav::Place("Recycle Bin".into(), "recycle-empty", RECYCLE.into()),
+            Nav::Head("This server"),
+            Nav::Place(self.ctx.server.info.hostname.clone(), "server", "/".into()),
+            Nav::Place("Websites".into(), "folder", "/var/www".into()),
+            Nav::Place("Logs".into(), "file-log", "/var/log".into()),
+            Nav::Place("Settings files".into(), "file-config", "/etc".into()),
+            Nav::Place("Temporary files".into(), "folder", "/tmp".into()),
         ];
-        for (mount, label) in &self.mounts {
-            if mount != "/" {
-                places.push((label.clone(), "drive", mount.clone()));
+        if !self.mounts.is_empty() {
+            places.push(Nav::Head("Drives"));
+            for (mount, label) in &self.mounts {
+                places.push(Nav::Place(label.clone(), "drive", mount.clone()));
             }
         }
-        let current = self.path.clone();
+        let current = match self.here() {
+            Loc::Recycle => RECYCLE.to_string(),
+            _ => self.path.clone(),
+        };
         let nav_pane = div()
             .id("nav-pane")
-            .w(px(220.))
+            .w(px(230.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
@@ -1050,262 +2052,334 @@ impl Render for Explorer {
             .bg(t.layer)
             .border_r_1()
             .border_color(t.stroke)
-            .children(places.into_iter().enumerate().map(|(i, (label, ic, p))| {
-                let active = current == p;
-                div()
-                    .id(("place", i))
-                    .h(px(32.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(4.))
-                    .text_size(px(13.))
-                    .when(active, |d| d.bg(t.selected))
-                    .hover(move |s| s.bg(hover))
-                    .child(icon(ic, 18.))
-                    .child(
+            .children(places.into_iter().enumerate().map(|(i, n)| {
+                match n {
+                    Nav::Head(h) => div()
+                        .id(("nav-head", i))
+                        .pt(px(14.))
+                        .pb(px(4.))
+                        .px(px(10.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_muted)
+                        .child(h),
+                    Nav::Place(label, ic, p) => {
+                        let active = current == p;
                         div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    )
-                    .when(i == 1, |d| d.mt(px(10.)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(p.clone(), cx)))
+                            .id(("place", i))
+                            .h(px(32.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .rounded(px(4.))
+                            .text_size(px(13.))
+                            .when(active, |d| d.bg(t.selected))
+                            .hover(move |s| s.bg(hover))
+                            .child(icon(
+                                if ic == "desktop-folder" { "folder" } else { ic },
+                                18.,
+                            ))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(label),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.navigate(p.clone(), cx)),
+                            )
+                    }
+                }
             }));
 
         // Content.
         let renaming = self.renaming.as_ref().map(|(p, i)| (p.clone(), i.clone()));
         let clip = cx.global::<FileClipboard>().clone();
-        let content = if let Some(err) = &self.error {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.))
-                .child(glyph("warning", 32., t.warning))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .max_w(px(420.))
-                        .text_center()
-                        .child(err.clone()),
-                )
-                .into_any_element()
-        } else if icons_view {
-            div()
-                .id("tiles")
-                .flex_1()
-                .overflow_y_scroll()
-                .p(px(8.))
-                .flex()
-                .flex_wrap()
-                .content_start()
-                .children(rows.iter().enumerate().map(|(i, e)| {
-                    let sel = self.selected.contains(&e.path);
-                    let faded = clip.cut && clip.paths.contains(&e.path);
-                    let e1 = e.clone();
-                    let e2 = e.clone();
-                    let name: gpui::AnyElement = match &renaming {
-                        Some((p, input)) if p == &e.path => div()
-                            .w_full()
-                            .child(ui::text_box(input, window, cx))
-                            .into_any_element(),
-                        _ => div()
-                            .text_size(px(12.))
-                            .text_center()
-                            .max_h(px(32.))
-                            .overflow_hidden()
-                            .child(e.name.clone())
-                            .into_any_element(),
-                    };
-                    div()
-                        .id(("tile", i))
-                        .w(px(104.))
-                        .p(px(6.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(4.))
-                        .rounded(px(4.))
-                        .when(sel, |d| d.bg(t.accent_soft))
-                        .when(faded, |d| d.opacity(0.5))
-                        .hover(move |s| s.bg(hover))
-                        .child(icon(
-                            file_icon(&e.name, e.is_dir(), e.kind == EntryKind::Link),
-                            56.,
-                        ))
-                        .child(name)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
-                                cx.stop_propagation();
-                                this.click_row(i, &e1, ev, w, cx)
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
-                                cx.stop_propagation();
-                                this.click_row(i, &e2, ev, w, cx);
-                                this.item_menu(ev.position, cx);
-                            }),
-                        )
-                }))
-                .into_any_element()
-        } else {
-            let header = |id: &'static str, label: &'static str, by: SortBy, w: Option<f32>| {
-                let arrow = (self.sort.0 == by).then_some(if self.sort.1 {
-                    "chevron-up"
-                } else {
-                    "chevron-down"
-                });
-                let mut d = div()
-                    .id(id)
-                    .h(px(30.))
-                    .px(px(8.))
+        let content =
+            if let Some(err) = &self.error {
+                div()
+                    .flex_1()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(t.text_muted)
-                    .border_r_1()
-                    .border_color(t.stroke)
-                    .hover(move |s| s.bg(hover))
-                    .child(label)
-                    .when_some(arrow, |d, a| d.child(glyph(a, 10., t.text_muted)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sort = if this.sort.0 == by {
-                            (by, !this.sort.1)
-                        } else {
-                            (by, true)
-                        };
-                        cx.notify();
-                    }));
-                d = match w {
-                    Some(w) => d.w(px(w)).flex_none(),
-                    None => d.flex_1().min_w_0(),
+                    .justify_center()
+                    .gap(px(10.))
+                    .child(glyph("warning", 32., t.warning))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .max_w(px(420.))
+                            .text_center()
+                            .child(err.clone()),
+                    )
+                    .when_some(self.missing.clone(), |d, m| {
+                        d.child(
+                            ui::accent_button("install-tool", format!("Install {}", m.package), &t)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.offer_install(m.clone(), cx)
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else if rows.is_empty() && !self.loading {
+                let (g, msg) = match self.here() {
+                    Loc::Recycle => ("recycle-empty", "The Recycle Bin is empty."),
+                    Loc::Archive { .. } => ("file-zip", "This folder in the archive is empty."),
+                    Loc::Folder(_) if !self.search.read(cx).text().is_empty() => {
+                        ("folder", "No items match your search.")
+                    }
+                    Loc::Folder(_) => ("folder", "This folder is empty."),
                 };
-                d
-            };
-            let head = div()
-                .flex()
-                .px(px(8.))
-                .border_b_1()
-                .border_color(t.stroke)
-                .child(header("h-name", "Name", SortBy::Name, None))
-                .child(header(
-                    "h-mod",
-                    "Date modified",
-                    SortBy::Modified,
-                    Some(170.),
-                ))
-                .child(header("h-type", "Type", SortBy::Type, Some(150.)))
-                .child(header("h-size", "Size", SortBy::Size, Some(100.)));
-            let list = div()
-                .id("rows")
-                .flex_1()
-                .overflow_y_scroll()
-                .px(px(8.))
-                .py(px(4.))
-                .children(rows.iter().enumerate().map(|(i, e)| {
-                    let sel = self.selected.contains(&e.path);
-                    let faded = clip.cut && clip.paths.contains(&e.path);
-                    let e1 = e.clone();
-                    let e2 = e.clone();
-                    let name: gpui::AnyElement = match &renaming {
-                        Some((p, input)) if p == &e.path => div()
-                            .flex_1()
-                            .child(ui::text_box(input, window, cx))
-                            .into_any_element(),
-                        _ => div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(e.name.clone())
-                            .into_any_element(),
-                    };
-                    div()
-                        .id(("row", i))
-                        .h(px(32.))
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(icon(g, 64.).opacity(0.8))
+                    .child(div().text_size(px(14.)).text_color(t.text_muted).child(msg))
+                    .into_any_element()
+            } else if icons_view {
+                div()
+                    .id("tiles")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p(px(8.))
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .children(rows.iter().enumerate().map(|(i, e)| {
+                        let sel = self.selected.contains(&e.path);
+                        let faded = clip.cut && clip.paths.contains(&e.path);
+                        let e1 = e.clone();
+                        let e2 = e.clone();
+                        let name: gpui::AnyElement = match &renaming {
+                            Some((p, input)) if p == &e.path => div()
+                                .w_full()
+                                .child(ui::text_box(input, window, cx))
+                                .into_any_element(),
+                            _ => div()
+                                .text_size(px(12.))
+                                .text_center()
+                                .max_h(px(32.))
+                                .overflow_hidden()
+                                .child(e.name.clone())
+                                .into_any_element(),
+                        };
+                        div()
+                            .id(("tile", i))
+                            .w(px(104.))
+                            .p(px(6.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .rounded(px(4.))
+                            .when(sel, |d| d.bg(t.accent_soft))
+                            .when(faded, |d| d.opacity(0.5))
+                            .hover(move |s| s.bg(hover))
+                            .child(icon(
+                                file_icon(&e.name, e.is_dir(), e.kind == EntryKind::Link),
+                                56.,
+                            ))
+                            .child(name)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.click_row(i, &e1, ev, w, cx)
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.click_row(i, &e2, ev, w, cx);
+                                    this.item_menu(ev.position, cx);
+                                }),
+                            )
+                    }))
+                    .into_any_element()
+            } else {
+                let in_bin = matches!(self.here(), Loc::Recycle);
+                let originals: std::collections::HashMap<String, String> = self
+                    .trash
+                    .iter()
+                    .map(|i| {
+                        (
+                            format!("{RECYCLE}/{}", i.id),
+                            parent(&i.original).unwrap_or_else(|| "/".into()),
+                        )
+                    })
+                    .collect();
+                let header = |id: &'static str, label: &'static str, by: SortBy, w: Option<f32>| {
+                    let arrow = (self.sort.0 == by).then_some(if self.sort.1 {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    });
+                    let mut d = div()
+                        .id(id)
+                        .h(px(30.))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .rounded(px(4.))
-                        .text_size(px(13.))
-                        .when(sel, |d| d.bg(t.accent_soft))
-                        .when(faded, |d| d.opacity(0.5))
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(t.text_muted)
+                        .border_r_1()
+                        .border_color(t.stroke)
                         .hover(move |s| s.bg(hover))
-                        .child(
-                            div()
+                        .child(label)
+                        .when_some(arrow, |d, a| d.child(glyph(a, 10., t.text_muted)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sort = if this.sort.0 == by {
+                                (by, !this.sort.1)
+                            } else {
+                                (by, true)
+                            };
+                            cx.notify();
+                        }));
+                    d = match w {
+                        Some(w) => d.w(px(w)).flex_none(),
+                        None => d.flex_1().min_w_0(),
+                    };
+                    d
+                };
+                let head = div()
+                    .flex()
+                    .px(px(8.))
+                    .border_b_1()
+                    .border_color(t.stroke)
+                    .child(header("h-name", "Name", SortBy::Name, None))
+                    .child(header(
+                        "h-mod",
+                        if in_bin {
+                            "Date deleted"
+                        } else {
+                            "Date modified"
+                        },
+                        SortBy::Modified,
+                        Some(170.),
+                    ))
+                    .child(header(
+                        "h-type",
+                        if in_bin { "Original location" } else { "Type" },
+                        SortBy::Type,
+                        Some(if in_bin { 220. } else { 150. }),
+                    ))
+                    .child(header("h-size", "Size", SortBy::Size, Some(100.)));
+                let list = div()
+                    .id("rows")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .children(rows.iter().enumerate().map(|(i, e)| {
+                        let sel = self.selected.contains(&e.path);
+                        let faded = clip.cut && clip.paths.contains(&e.path);
+                        let e1 = e.clone();
+                        let e2 = e.clone();
+                        let name: gpui::AnyElement = match &renaming {
+                            Some((p, input)) if p == &e.path => div()
+                                .flex_1()
+                                .child(ui::text_box(input, window, cx))
+                                .into_any_element(),
+                            _ => div()
                                 .flex_1()
                                 .min_w_0()
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(icon(
-                                    file_icon(&e.name, e.is_dir(), e.kind == EntryKind::Link),
-                                    20.,
-                                ))
-                                .child(name),
-                        )
-                        .child(
-                            div()
-                                .w(px(170.))
-                                .px(px(8.))
-                                .text_color(t.text_muted)
-                                .child(format_time(e.modified)),
-                        )
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .px(px(8.))
-                                .text_color(t.text_muted)
-                                .child(paths::kind_label(&e.name, e.is_dir())),
-                        )
-                        .child(
-                            div()
-                                .w(px(100.))
-                                .px(px(8.))
-                                .flex()
-                                .justify_end()
-                                .text_color(t.text_muted)
-                                .child(if e.is_dir() {
-                                    String::new()
-                                } else {
-                                    size_kb(e.size)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(e.name.clone())
+                                .into_any_element(),
+                        };
+                        div()
+                            .id(("row", i))
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .text_size(px(13.))
+                            .when(sel, |d| d.bg(t.accent_soft))
+                            .when(faded, |d| d.opacity(0.5))
+                            .hover(move |s| s.bg(hover))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(icon(
+                                        file_icon(&e.name, e.is_dir(), e.kind == EntryKind::Link),
+                                        20.,
+                                    ))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .w(px(170.))
+                                    .px(px(8.))
+                                    .text_color(t.text_muted)
+                                    .child(format_time(e.modified)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(if in_bin { 220. } else { 150. }))
+                                    .px(px(8.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(t.text_muted)
+                                    .child(if in_bin {
+                                        originals.get(&e.path).cloned().unwrap_or_default()
+                                    } else {
+                                        paths::kind_label(&e.name, e.is_dir()).to_string()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(100.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .justify_end()
+                                    .text_color(t.text_muted)
+                                    .child(if e.is_dir() {
+                                        String::new()
+                                    } else {
+                                        size_kb(e.size)
+                                    }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.click_row(i, &e1, ev, w, cx)
                                 }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
-                                cx.stop_propagation();
-                                this.click_row(i, &e1, ev, w, cx)
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
-                                cx.stop_propagation();
-                                this.click_row(i, &e2, ev, w, cx);
-                                this.item_menu(ev.position, cx);
-                            }),
-                        )
-                }));
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(head)
-                .child(list)
-                .into_any_element()
-        };
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.click_row(i, &e2, ev, w, cx);
+                                    this.item_menu(ev.position, cx);
+                                }),
+                            )
+                    }));
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(head)
+                    .child(list)
+                    .into_any_element()
+            };
 
         let total: u64 = rows
             .iter()

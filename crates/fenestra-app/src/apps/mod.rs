@@ -1,10 +1,12 @@
 //! The apps that open in desktop windows.
 
+pub mod claude;
 pub mod explorer;
 pub mod notepad;
 pub mod photos;
 pub mod properties;
 pub mod settings;
+pub mod store;
 pub mod taskmgr;
 pub mod terminal;
 

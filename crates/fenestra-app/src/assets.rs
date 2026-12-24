@@ -178,6 +178,30 @@ fn glyph_body(name: &str) -> Option<&'static str> {
             r#"<rect x="3" y="4" width="14" height="9.5" rx="1.5"/><path d="M7.5 16.5h5M10 13.5v3"/>"#
         }
         "dot" => return Some(r#"<circle cx="10" cy="10" r="4" fill="black"/>"#),
+        "undo" => r#"<path d="M7.5 6L4 9.5 7.5 13"/><path d="M4 9.5h8a4 4 0 0 1 0 8H9"/>"#,
+        "bin" => {
+            r#"<path d="M4 5.5h12M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M5.5 5.5l.8 10.2A1.5 1.5 0 0 0 7.8 17h4.4a1.5 1.5 0 0 0 1.5-1.3l.8-10.2M8.5 8.5v5.5M11.5 8.5v5.5"/>"#
+        }
+        "extract" => {
+            r#"<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 1.5h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/><path d="M10 8.5v5M7.8 11.3L10 13.5l2.2-2.2"/>"#
+        }
+        "compress" => {
+            r#"<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 1.5h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/><path d="M10 7v1.2M10 9.6v1.2M10 12.2v1.3"/>"#
+        }
+        "sparkle" => {
+            r#"<path d="M10 2.5c.8 4.2 2.6 6 6.8 6.8-4.2.8-6 2.6-6.8 6.8-.8-4.2-2.6-6-6.8-6.8 4.2-.8 6-2.6 6.8-6.8z"/><path d="M16 14.5v3M14.5 16h3"/>"#
+        }
+        "send" => r#"<path d="M3.5 10L16.5 4 13 16.5 9.5 11z"/><path d="M9.5 11l7-7"/>"#,
+        "store" => {
+            r#"<path d="M4 7h12l-1 9.5a1.5 1.5 0 0 1-1.5 1.3h-7A1.5 1.5 0 0 1 5 16.5z"/><path d="M7.5 9V6a2.5 2.5 0 0 1 5 0v3"/>"#
+        }
+        "chat" => {
+            r#"<path d="M4 5.5A2 2 0 0 1 6 3.5h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-3.5 3v-3H6a2 2 0 0 1-2-2z"/>"#
+        }
+        "desktop-show" => {
+            r#"<rect x="3" y="4" width="14" height="10" rx="1.5"/><path d="M7.5 17h5M10 14v3"/>"#
+        }
+        "snap" => r#"<rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M10 4v12"/>"#,
         _ => return None,
     })
 }
@@ -211,6 +235,12 @@ const fn format_of(file: &str) -> ImageFormat {
 
 bundled! {
     "accounts" => "../assets/icons/accounts.png",
+    "assistant" => "../assets/icons/assistant.png",
+    "claude" => "../assets/icons/claude.png",
+    "file-zip" => "../assets/icons/file-zip.png",
+    "recycle-empty" => "../assets/icons/recycle-empty.png",
+    "recycle-full" => "../assets/icons/recycle-full.png",
+    "store" => "../assets/icons/store.png",
     "drive" => "../assets/icons/drive.png",
     "explorer" => "../assets/icons/explorer.png",
     "file-archive" => "../assets/icons/file-archive.png",
@@ -245,6 +275,9 @@ bundled! {
     "thumb:ribbons-dark" => "../assets/wallpapers/ribbons-dark-thumb.jpg",
     "thumb:ribbons-light" => "../assets/wallpapers/ribbons-light-thumb.jpg",
     "thumb:dusk" => "../assets/wallpapers/dusk-thumb.jpg",
+    "blur:ribbons-dark" => "../assets/wallpapers/ribbons-dark-blur.jpg",
+    "blur:ribbons-light" => "../assets/wallpapers/ribbons-light-blur.jpg",
+    "blur:dusk" => "../assets/wallpapers/dusk-blur.jpg",
 }
 
 /// A colour icon or wallpaper, decoded once and shared.
@@ -274,9 +307,10 @@ pub fn file_icon(name: &str, is_dir: bool, is_link: bool) -> &'static str {
     use fenestra_core::paths::extension;
     match extension(name).as_deref() {
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico") => "file-image",
-        Some("zip" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "tar" | "7z" | "deb" | "rar") => {
-            "file-archive"
-        }
+        Some(
+            "zip" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "tar" | "7z" | "rar" | "txz" | "tbz2",
+        ) => "file-zip",
+        Some("deb" | "rpm" | "jar" | "whl" | "apk") => "file-archive",
         Some(
             "conf" | "cfg" | "ini" | "toml" | "yaml" | "yml" | "service" | "env" | "properties",
         ) => "file-config",

@@ -10,7 +10,7 @@ use gpui::{
 use crate::desktop::{AppCtx, Dialog, Launch, ToastKind};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{AppSettings, Theme, ACCENTS, WALLPAPERS};
-use crate::ui::{self, bar, card, glyph, icon, io, theme, toggle};
+use crate::ui::{self, bar, button, card, glyph, icon, io, theme, toggle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -22,10 +22,11 @@ pub enum Page {
     Accounts,
     Time,
     Update,
+    Ai,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::System,
         Page::Storage,
         Page::Network,
@@ -34,6 +35,7 @@ impl Page {
         Page::Accounts,
         Page::Time,
         Page::Update,
+        Page::Ai,
     ];
 
     fn name(self) -> &'static str {
@@ -46,6 +48,7 @@ impl Page {
             Page::Accounts => "Accounts",
             Page::Time => "Time & language",
             Page::Update => "Ubuntu Update",
+            Page::Ai => "AI assistant",
         }
     }
 
@@ -59,6 +62,7 @@ impl Page {
             Page::Accounts => "accounts",
             Page::Time => "time",
             Page::Update => "update",
+            Page::Ai => "assistant",
         }
     }
 }
@@ -70,11 +74,14 @@ pub struct SettingsApp {
     addresses: Option<Vec<Address>>,
     packages: Option<Vec<Package>>,
     upgrades: Option<Vec<Upgrade>>,
+    installing: bool,
     logins: Option<Vec<Login>>,
     clock: Option<String>,
     checking: bool,
     find: Entity<TextInput>,
     app_search: Entity<TextInput>,
+    ai_name: Entity<TextInput>,
+    ai_dir: Entity<TextInput>,
     focus: FocusHandle,
     _subs: Vec<gpui::Subscription>,
 }
@@ -88,7 +95,39 @@ impl SettingsApp {
     ) -> Self {
         let find = cx.new(|cx| TextInput::new(cx).placeholder("Find a setting"));
         let app_search = cx.new(|cx| TextInput::new(cx).placeholder("Search installed apps"));
+        let (name_now, dir_now) = {
+            let s = cx.global::<crate::theme::AppSettings>();
+            (
+                s.assistant_name.clone(),
+                s.assistant_dir.clone().unwrap_or_default(),
+            )
+        };
+        let ai_name = cx.new(|cx| {
+            let mut i = TextInput::new(cx).placeholder("Atlas");
+            i.set_text(name_now, cx);
+            i
+        });
+        let home = ctx.server.home.clone();
+        let ai_dir = cx.new(|cx| {
+            let mut i = TextInput::new(cx).placeholder(home);
+            i.set_text(dir_now, cx);
+            i
+        });
         let subs = vec![
+            cx.subscribe(&ai_name, |_, input, ev, cx| {
+                if let InputEvent::Changed | InputEvent::Submit = ev {
+                    let n: String = input.read(cx).text().trim().chars().take(24).collect();
+                    crate::app::update_settings(cx, |s| s.assistant_name = n);
+                }
+            }),
+            cx.subscribe(&ai_dir, |_, input, ev, cx| {
+                if let InputEvent::Changed | InputEvent::Submit = ev {
+                    let d = input.read(cx).text().trim().to_string();
+                    crate::app::update_settings(cx, |s| {
+                        s.assistant_dir = d.starts_with('/').then_some(d)
+                    });
+                }
+            }),
             cx.subscribe(&find, |this: &mut Self, input, ev, cx| {
                 if let InputEvent::Submit | InputEvent::Changed = ev {
                     let q = input.read(cx).text().to_lowercase();
@@ -110,11 +149,14 @@ impl SettingsApp {
             addresses: None,
             packages: None,
             upgrades: None,
+            installing: false,
             logins: None,
             clock: None,
             checking: false,
             find,
             app_search,
+            ai_name,
+            ai_dir,
             focus: cx.focus_handle(),
             _subs: subs,
         };
@@ -195,31 +237,72 @@ impl SettingsApp {
     fn check_updates(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.checking = true;
         let s = self.ctx.server.clone();
-        let fut = io(cx, async move {
+        let ctx = self.ctx.clone();
+        cx.spawn(async move |this, cx| {
             let mut note = None;
             if refresh {
-                if let Err(e) = s.refresh_package_lists().await {
+                let r = ui::admin(&ctx, "Download the latest package lists", cx, || {
+                    let s = s.clone();
+                    async move { s.refresh_package_lists().await }
+                })
+                .await;
+                if let Err(e) = r {
                     note = Some(e.to_string());
                 }
             }
-            (s.upgrades().await, note)
-        });
-        let ctx = self.ctx.clone();
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
+            let s2 = s.clone();
+            let list = cx
+                .update(|cx| io(cx, async move { s2.upgrades().await }))
+                .ok();
+            let list = match list {
+                Some(f) => f.await.ok().and_then(|r| r.ok()),
+                None => None,
+            };
             let _ = this.update(cx, |t, cx| {
                 t.checking = false;
-                if let Ok((list, note)) = res {
-                    if let Ok(v) = list {
-                        t.upgrades = Some(v);
-                    }
-                    if let Some(n) = note {
+                if let Some(v) = list {
+                    t.upgrades = Some(v);
+                }
+                if let Some(n) = note {
+                    ctx.toast(
+                        ToastKind::Info,
+                        "Showed the last list Ubuntu downloaded",
+                        n,
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn install_updates(&mut self, cx: &mut Context<Self>) {
+        let s = self.ctx.server.clone();
+        let ctx = self.ctx.clone();
+        self.installing = true;
+        cx.spawn(async move |this, cx| {
+            let res = ui::admin(&ctx, "Install all available updates", cx, || {
+                let s = s.clone();
+                async move { s.upgrade_all().await }
+            })
+            .await;
+            let _ = this.update(cx, |t, cx| {
+                t.installing = false;
+                match res {
+                    Ok(()) => {
                         ctx.toast(
-                            ToastKind::Info,
-                            "Showed the last list Ubuntu downloaded",
-                            n,
+                            ToastKind::Success,
+                            "Updates installed",
+                            "The server is up to date.",
                             cx,
                         );
+                        t.check_updates(false, cx);
+                    }
+                    Err(e) if ui::is_cancelled(&e) => {}
+                    Err(e) => {
+                        ctx.toast(ToastKind::Error, "Updates didn't finish", e.to_string(), cx)
                     }
                 }
                 cx.notify();
@@ -241,12 +324,16 @@ impl SettingsApp {
             move |name, _, cx| {
                 let s = server.clone();
                 let ctx = ctx.clone();
-                let fut = io(cx, async move { s.set_hostname(&name).await });
                 cx.spawn(async move |cx| {
-                    let res = fut.await;
+                    let res = ui::admin(&ctx, "Rename this server", cx, || {
+                        let (s, name) = (s.clone(), name.clone());
+                        async move { s.set_hostname(&name).await }
+                    })
+                    .await;
                     let _ = cx.update(|cx| match res {
-                        Ok(Ok(())) => ctx.toast(ToastKind::Success, "Server renamed", "Sign out and back in to see the new name everywhere.", cx),
-                        Ok(Err(e)) | Err(e) => ctx.toast(ToastKind::Error, "Couldn't rename it", e.to_string(), cx),
+                        Ok(()) => ctx.toast(ToastKind::Success, "Server renamed", "Sign out and back in to see the new name everywhere.", cx),
+                        Err(e) if ui::is_cancelled(&e) => {}
+                        Err(e) => ctx.toast(ToastKind::Error, "Couldn't rename it", e.to_string(), cx),
                     });
                 })
                 .detach();
@@ -259,6 +346,72 @@ impl SettingsApp {
 impl Focusable for SettingsApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl SettingsApp {
+    fn ai(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = crate::secrets::api_key();
+        let field = |title: &'static str,
+                     sub: &'static str,
+                     input: &Entity<TextInput>,
+                     window: &mut Window,
+                     cx: &mut Context<Self>| {
+            card(t)
+                .px(px(16.))
+                .py(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_size(px(14.)).child(title))
+                .child(div().text_size(px(12.)).text_color(t.text_muted).child(sub))
+                .child(div().w(px(360.)).child(ui::text_box(input, window, cx)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(ui::section_title("Assistant", t))
+            .child(field(
+                "Name",
+                "What the assistant on the taskbar is called. Press Ctrl+Space to open it.",
+                &self.ai_name,
+                window,
+                cx,
+            ))
+            .child(field(
+                "Working folder",
+                "Where Claude Code starts on the server. Leave empty for your home folder.",
+                &self.ai_dir,
+                window,
+                cx,
+            ))
+            .child(div().pt(px(16.)).child(ui::section_title("Claude app", t)))
+            .child(
+                row(
+                    t,
+                    "shield",
+                    match &key {
+                        Some(k) => format!("API key {} on this computer", crate::secrets::masked(k)),
+                        None => "No API key yet".to_string(),
+                    },
+                    "Kept on this computer. The Claude app sends it only to Anthropic. The assistant passes it to the server only if you choose \"Use your API key\" there.",
+                )
+                .when(key.is_some(), |d| {
+                    d.child(
+                        button("ai-forget", "Forget key", t).on_click(cx.listener(|_, _, _, cx| {
+                            crate::secrets::forget_api_key();
+                            cx.notify();
+                        })),
+                    )
+                })
+                .when(key.is_none(), |d| {
+                    let ctx = self.ctx.clone();
+                    d.child(button("ai-open", "Open Claude", t).on_click(move |_, window, cx| {
+                        ctx.open(crate::desktop::Launch::Claude, window, cx)
+                    }))
+                }),
+            )
     }
 }
 
@@ -375,6 +528,7 @@ impl Render for SettingsApp {
             Page::Accounts => self.accounts(&t).into_any_element(),
             Page::Time => self.time(&t).into_any_element(),
             Page::Update => self.update(&t, cx).into_any_element(),
+            Page::Ai => self.ai(&t, window, cx).into_any_element(),
         };
 
         div()
@@ -938,13 +1092,18 @@ impl SettingsApp {
                             .flex_col()
                             .gap(px(4.))
                             .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(headline))
-                            .child(div().text_size(px(13.)).text_color(t.text_muted).child("Installing opens Terminal, so you see every step and can answer Ubuntu's questions.")),
+                            .child(div().text_size(px(13.)).text_color(t.text_muted).child(if self.installing {
+                                "Installing updates. This can take a few minutes; you can keep working."
+                            } else {
+                                "Install all runs apt on the server. Watch in Terminal shows every step instead."
+                            })),
                     )
                     .child(ui::button("check", "Check for updates", t).on_click(cx.listener(|this, _, _, cx| this.check_updates(true, cx))))
-                    .when(n > 0, |d| {
-                        d.child(ui::accent_button("install", "Install all", t).on_click(cx.listener(move |this, _, w, cx| {
+                    .when(n > 0 && !self.installing, |d| {
+                        d.child(ui::button("install-term", "Watch in Terminal", t).on_click(cx.listener(move |this, _, w, cx| {
                             this.ctx.open(Launch::Terminal { dir: None, command: Some(cmd.to_string()) }, w, cx)
                         })))
+                        .child(ui::accent_button("install", "Install all", t).on_click(cx.listener(|this, _, _, cx| this.install_updates(cx))))
                     }),
             )
             .children(self.upgrades.iter().flatten().take(200).map(|u| {

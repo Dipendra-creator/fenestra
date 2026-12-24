@@ -175,15 +175,20 @@ impl TaskManager {
             },
             move |_, cx| {
                 let s = server.clone();
-                let fut = io(cx, async move { s.end_process(pid, force).await });
                 let ctx = ctx.clone();
                 let this = this.clone();
+                let reason = format!("End {name} (process {pid})");
                 cx.spawn(async move |cx| {
-                    let res = fut.await;
+                    let res = ui::admin(&ctx, &reason, cx, || {
+                        let s = s.clone();
+                        async move { s.end_process(pid, force).await }
+                    })
+                    .await;
                     let _ = this.update(cx, |t, cx| {
                         match res {
-                            Ok(Ok(())) => t.procs.retain(|p| p.pid != pid),
-                            Ok(Err(e)) | Err(e) => {
+                            Ok(()) => t.procs.retain(|p| p.pid != pid),
+                            Err(e) if ui::is_cancelled(&e) => {}
+                            Err(e) => {
                                 ctx.toast(ToastKind::Error, "Couldn't end it", e.to_string(), cx)
                             }
                         }
@@ -205,13 +210,17 @@ impl TaskManager {
         let ctx = self.ctx.clone();
         self.busy = Some(format!("{} {}…", capitalize(action.verb()), unit));
         let u2 = unit.clone();
-        let fut = io(cx, async move { server.service_action(&u2, action).await });
+        let reason = format!("{} the {} service", capitalize(action.verb()), unit);
         cx.spawn(async move |this, cx| {
-            let res = fut.await;
+            let res = ui::admin(&ctx, &reason, cx, || {
+                let (server, u2) = (server.clone(), u2.clone());
+                async move { server.service_action(&u2, action).await }
+            })
+            .await;
             let _ = this.update(cx, |t, cx| {
                 t.busy = None;
                 match res {
-                    Ok(Ok(())) => {
+                    Ok(()) => {
                         ctx.toast(
                             ToastKind::Success,
                             format!("{} {}", capitalize(action.verb()), unit),
@@ -220,9 +229,8 @@ impl TaskManager {
                         );
                         t.start_polling(cx);
                     }
-                    Ok(Err(e)) | Err(e) => {
-                        ctx.toast(ToastKind::Error, "That didn't work", e.to_string(), cx)
-                    }
+                    Err(e) if ui::is_cancelled(&e) => {}
+                    Err(e) => ctx.toast(ToastKind::Error, "That didn't work", e.to_string(), cx),
                 }
                 cx.notify();
             });

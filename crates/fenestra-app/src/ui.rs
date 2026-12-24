@@ -25,6 +25,44 @@ pub fn io<T: Send + 'static>(
     cx.global::<Bridge>().0.run(fut)
 }
 
+/// The person said No on the elevation prompt.
+#[derive(Debug, thiserror::Error)]
+#[error("Admin permission wasn't given, so nothing changed.")]
+pub struct Cancelled;
+
+/// True for errors that need no message, like a cancelled prompt.
+pub fn is_cancelled(e: &anyhow::Error) -> bool {
+    e.is::<Cancelled>()
+}
+
+/// Runs an admin action on the engine. When sudo wants a password, shows the
+/// elevation prompt and tries again once a working password is held.
+pub async fn admin<T, F, Fut>(
+    ctx: &crate::desktop::AppCtx,
+    reason: &str,
+    cx: &mut gpui::AsyncApp,
+    make: F,
+) -> anyhow::Result<T>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let engine = cx.update(|cx| cx.global::<Bridge>().0.clone())?;
+    loop {
+        let res = engine.run(make()).await.and_then(|r| r);
+        match res {
+            Err(e) if e.is::<fenestra_core::SudoPasswordNeeded>() => {
+                let rx = cx.update(|cx| ctx.elevate(reason.to_string(), cx))?;
+                if !rx.await.unwrap_or(false) {
+                    return Err(Cancelled.into());
+                }
+            }
+            other => return other,
+        }
+    }
+}
+
 pub fn theme(cx: &App) -> &Theme {
     cx.global::<Theme>()
 }

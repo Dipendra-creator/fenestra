@@ -8,13 +8,19 @@ use std::time::Duration;
 use chrono::{Datelike, Local};
 use fenestra_core::Server;
 use gpui::{
-    actions, canvas, div, point, prelude::*, px, size, AnyView, App, Bounds, Context, CursorStyle,
-    DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
-    Task, WeakEntity, Window,
+    actions, canvas, div, ease_out_quint, point, prelude::*, px, size, Animation, AnimationExt,
+    AnyView, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, KeyBinding, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, Task, WeakEntity, Window,
 };
 
-use crate::apps::{explorer, notepad, photos, properties, settings, taskmgr, terminal};
+#[path = "uac.rs"]
+mod uac;
+
+use crate::apps::{
+    claude, explorer, notepad, photos, properties, settings, store, taskmgr, terminal,
+};
+use crate::assistant::{Assistant, AssistantEvent};
 use crate::monitor::Monitor;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{AppSettings, Theme};
@@ -32,11 +38,23 @@ actions!(
         CloseActiveWindow,
         OpenTerminal,
         ToggleFullscreen,
-        OpenExplorer
+        OpenExplorer,
+        ToggleAssistant,
+        SwitchNext,
+        SwitchPrev
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-space", ToggleAssistant, Some("Desktop")),
+        KeyBinding::new("alt-tab", SwitchNext, Some("Desktop")),
+        KeyBinding::new("alt-shift-tab", SwitchPrev, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-tab", SwitchNext, Some("Desktop")),
+        // Windows keeps Alt+Tab for itself; Remote Desktop uses these instead.
+        KeyBinding::new("alt-pagedown", SwitchNext, Some("Desktop")),
+        KeyBinding::new("alt-pageup", SwitchPrev, Some("Desktop")),
+    ]);
     cx.bind_keys([
         KeyBinding::new("ctrl-escape", ToggleStart, Some("Desktop")),
         KeyBinding::new("ctrl-shift-escape", OpenTaskManager, Some("Desktop")),
@@ -57,6 +75,8 @@ pub enum AppKind {
     Notepad,
     Photos,
     Properties,
+    Store,
+    Claude,
 }
 
 impl AppKind {
@@ -69,6 +89,8 @@ impl AppKind {
             AppKind::Notepad => "Notepad",
             AppKind::Photos => "Photos",
             AppKind::Properties => "Properties",
+            AppKind::Store => "Store",
+            AppKind::Claude => "Claude",
         }
     }
 
@@ -81,6 +103,8 @@ impl AppKind {
             AppKind::Notepad => "notepad",
             AppKind::Photos => "photos",
             AppKind::Properties => "file",
+            AppKind::Store => "store",
+            AppKind::Claude => "claude",
         }
     }
 
@@ -93,12 +117,17 @@ impl AppKind {
             AppKind::Notepad => (880., 600.),
             AppKind::Photos => (920., 640.),
             AppKind::Properties => (400., 520.),
+            AppKind::Store => (1120., 740.),
+            AppKind::Claude => (920., 720.),
         };
         size(px(w), px(h))
     }
 
     fn single_instance(self) -> bool {
-        matches!(self, AppKind::TaskManager | AppKind::Settings)
+        matches!(
+            self,
+            AppKind::TaskManager | AppKind::Settings | AppKind::Store | AppKind::Claude
+        )
     }
 
     /// Explorer, Terminal and Notepad draw a tab in their title bar.
@@ -109,10 +138,12 @@ impl AppKind {
         )
     }
 
-    pub const PINNED: [AppKind; 5] = [
+    pub const PINNED: [AppKind; 7] = [
         AppKind::Explorer,
         AppKind::Terminal,
         AppKind::TaskManager,
+        AppKind::Claude,
+        AppKind::Store,
         AppKind::Settings,
         AppKind::Notepad,
     ];
@@ -135,6 +166,8 @@ pub enum Launch {
     },
     Photos(String),
     Properties(String),
+    Store,
+    Claude,
 }
 
 impl Launch {
@@ -147,6 +180,8 @@ impl Launch {
             Launch::Notepad(_) | Launch::NotepadText { .. } => AppKind::Notepad,
             Launch::Photos(_) => AppKind::Photos,
             Launch::Properties(_) => AppKind::Properties,
+            Launch::Store => AppKind::Store,
+            Launch::Claude => AppKind::Claude,
         }
     }
 
@@ -162,6 +197,8 @@ impl Launch {
             AppKind::Notepad => Launch::Notepad(None),
             AppKind::Photos => Launch::Explorer(None),
             AppKind::Properties => Launch::Explorer(None),
+            AppKind::Store => Launch::Store,
+            AppKind::Claude => Launch::Claude,
         }
     }
 }
@@ -172,6 +209,7 @@ pub struct AppCtx {
     pub desktop: WeakEntity<Desktop>,
     pub server: Server,
     pub monitor: Entity<Monitor>,
+    pub tools: fenestra_core::extras::ToolCache,
     pub win_id: usize,
 }
 
@@ -222,10 +260,46 @@ impl AppCtx {
         });
     }
 
+    /// Shows a dialog without a text box when no window is at hand.
+    pub fn dialog_app(&self, dialog: Dialog, cx: &mut App) {
+        let d = self.desktop.clone();
+        cx.defer(move |cx| {
+            let _ = d.update(cx, |d, cx| {
+                d.menu = None;
+                d.dialog = Some(dialog);
+                cx.notify();
+            });
+        });
+    }
+
     pub fn dialog(&self, dialog: Dialog, window: &mut Window, cx: &mut App) {
         let d = self.desktop.clone();
         window.defer(cx, move |window, cx| {
             let _ = d.update(cx, |d, cx| d.show_dialog(dialog, window, cx));
+        });
+    }
+
+    /// Asks for the sudo password (the elevation prompt). The answer is true
+    /// once a working password is held for this connection.
+    pub fn elevate(
+        &self,
+        reason: impl Into<SharedString>,
+        cx: &mut App,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let (reason, d) = (reason.into(), self.desktop.clone());
+        cx.defer(move |cx| {
+            let _ = d.update(cx, |d, cx| d.ask_elevation(reason, tx, cx));
+        });
+        rx
+    }
+
+    /// Something went into or out of the Recycle Bin; the desktop icon may
+    /// need to change.
+    pub fn bin_changed(&self, cx: &mut App) {
+        let d = self.desktop.clone();
+        cx.defer(move |cx| {
+            let _ = d.update(cx, |d, cx| d.refresh_bin(cx));
         });
     }
 
@@ -391,6 +465,14 @@ pub enum ToastKind {
     Error,
 }
 
+#[derive(Clone)]
+struct Notice {
+    kind: ToastKind,
+    title: SharedString,
+    body: SharedString,
+    at: chrono::DateTime<Local>,
+}
+
 struct Toast {
     id: usize,
     kind: ToastKind,
@@ -464,6 +546,22 @@ pub struct Desktop {
     menu: Option<Menu>,
     dialog: Option<Dialog>,
     toasts: Vec<Toast>,
+    uac: Option<uac::Uac>,
+    pub tools: fenestra_core::extras::ToolCache,
+    bin_full: bool,
+    /// What's in ~/Desktop on the server, shown as desktop icons.
+    desk_files: Vec<fenestra_core::Entry>,
+    /// Notifications shown so far, newest first, for the notification center.
+    notices: Vec<Notice>,
+    unseen: usize,
+    /// Alt+Tab: the window picked so far, as a place in most-recent order.
+    switcher: Option<usize>,
+    /// The window whose snap layouts are showing, and whether the pointer is
+    /// on its maximize button and on the layouts.
+    snap_menu: Option<(usize, bool, bool)>,
+    /// The assistant's panel, once opened, and whether it shows.
+    assistant: Option<Entity<Assistant>>,
+    assistant_open: bool,
     selected_icon: Option<usize>,
     pub recent: Vec<String>,
     focus: FocusHandle,
@@ -471,8 +569,9 @@ pub struct Desktop {
     _tasks: Vec<Task<()>>,
 }
 
-const DESKTOP_ICONS: [(&str, &str); 4] = [
+const DESKTOP_ICONS: [(&str, &str); 5] = [
     ("This Server", "server"),
+    ("Recycle Bin", "recycle-empty"),
     ("Home", "home"),
     ("Terminal", "terminal"),
     ("Settings", "settings"),
@@ -507,6 +606,23 @@ impl Desktop {
         ));
         let focus = cx.focus_handle();
         focus.focus(window);
+        // Keep the desktop's own icons current: the bin and ~/Desktop.
+        let poll = cx.spawn(async move |this, cx| loop {
+            let ok = this
+                .update(cx, |d, cx| {
+                    if d.drag.is_none() {
+                        d.refresh_bin(cx);
+                        d.load_desktop(cx);
+                    }
+                })
+                .is_ok();
+            if !ok {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_secs(15))
+                .await;
+        });
         Self {
             server,
             monitor,
@@ -520,12 +636,62 @@ impl Desktop {
             menu: None,
             dialog: None,
             toasts: Vec::new(),
+            uac: None,
+            tools: Default::default(),
+            bin_full: false,
+            desk_files: Vec::new(),
+            notices: Vec::new(),
+            unseen: 0,
+            switcher: None,
+            snap_menu: None,
+            assistant: None,
+            assistant_open: false,
             selected_icon: None,
             recent: Vec::new(),
             focus,
             _subs: subs,
-            _tasks: Vec::new(),
+            _tasks: vec![poll],
         }
+    }
+
+    /// The blurred wallpaper under a panel at `origin`, for a frosted look.
+    /// Put it first inside a `relative().overflow_hidden()` panel and lay the
+    /// panel's tint over it.
+    /// `left` is the panel's left edge and `bottom` its gap above the screen's
+    /// bottom edge.
+    fn frost(&self, left: Pixels, bottom: Pixels, cx: &App) -> impl IntoElement {
+        let wallpaper = cx.global::<AppSettings>().wallpaper.clone();
+        let on = cx.global::<AppSettings>().transparency;
+        div()
+            .absolute()
+            .left(-left)
+            .bottom(-bottom)
+            .w(self.viewport.width)
+            .h(self.viewport.height)
+            .when(on, |d| {
+                d.child(
+                    gpui::img(crate::assets::image(&format!("blur:{wallpaper}")))
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover),
+                )
+            })
+    }
+
+    /// Checks whether the Recycle Bin has anything in it, for its icon.
+    pub fn refresh_bin(&mut self, cx: &mut Context<Self>) {
+        let server = self.server.clone();
+        let fut = ui::io(cx, async move { server.trash_has_items().await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(full) = fut.await {
+                let _ = this.update(cx, |d, cx| {
+                    if d.bin_full != full {
+                        d.bin_full = full;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn area(&self) -> Bounds<Pixels> {
@@ -535,11 +701,23 @@ impl Desktop {
         )
     }
 
+    /// An app context for the desktop's own admin actions.
+    fn app_ctx_plain(&self, desktop: WeakEntity<Desktop>) -> AppCtx {
+        AppCtx {
+            desktop,
+            server: self.server.clone(),
+            monitor: self.monitor.clone(),
+            tools: self.tools.clone(),
+            win_id: 0,
+        }
+    }
+
     fn app_ctx(&self, id: usize, cx: &mut Context<Self>) -> AppCtx {
         AppCtx {
             desktop: cx.entity().downgrade(),
             server: self.server.clone(),
             monitor: self.monitor.clone(),
+            tools: self.tools.clone(),
             win_id: id,
         }
     }
@@ -604,6 +782,16 @@ impl Desktop {
                 let e = cx.new(|cx| properties::Properties::new(app, path, window, cx));
                 let f = e.focus_handle(cx);
                 (e.into(), f, "Properties".into())
+            }
+            Launch::Store => {
+                let e = cx.new(|cx| store::Store::new(app, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Store".into())
+            }
+            Launch::Claude => {
+                let e = cx.new(|cx| claude::ClaudeApp::new(app, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Claude".into())
             }
         };
         let area = self.area();
@@ -700,6 +888,19 @@ impl Desktop {
     ) {
         let id = self.next_id;
         self.next_id += 1;
+        self.notices.insert(
+            0,
+            Notice {
+                kind,
+                title: title.clone(),
+                body: body.clone(),
+                at: Local::now(),
+            },
+        );
+        self.notices.truncate(30);
+        if self.flyout != Flyout::Calendar {
+            self.unseen += 1;
+        }
         self.toasts.push(Toast {
             id,
             kind,
@@ -718,7 +919,7 @@ impl Desktop {
         });
         self._tasks.push(task);
         if self._tasks.len() > 32 {
-            self._tasks.drain(..16);
+            self._tasks.drain(1..17);
         }
         cx.notify();
     }
@@ -901,6 +1102,9 @@ impl Desktop {
     fn toggle_flyout(&mut self, f: Flyout, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.flyout = if self.flyout == f { Flyout::None } else { f };
+        if self.flyout == Flyout::Calendar {
+            self.unseen = 0;
+        }
         if self.flyout == Flyout::Start {
             self.start_search.update(cx, |i, cx| i.set_text("", cx));
             self.start_search.focus_handle(cx).focus(window);
@@ -964,12 +1168,19 @@ impl Desktop {
             move |_, cx| {
                 let s = server.clone();
                 let this = this.clone();
-                let fut = ui::io(cx, async move { s.power(what).await });
+                let Some(ctx) = this.upgrade().map(|d| d.read(cx).app_ctx_plain(this.clone())) else {
+                    return;
+                };
                 cx.spawn(async move |cx| {
-                    let res = fut.await;
+                    let res = ui::admin(&ctx, verb, cx, || {
+                        let s = s.clone();
+                        async move { s.power(what).await }
+                    })
+                    .await;
                     let _ = this.update(cx, |d, cx| match res {
-                        Ok(Ok(())) => cx.emit(DesktopEvent::SignOut),
-                        Ok(Err(e)) | Err(e) => d.toast(ToastKind::Error, "That didn't work".into(), e.to_string().into(), cx),
+                        Ok(()) => cx.emit(DesktopEvent::SignOut),
+                        Err(e) if ui::is_cancelled(&e) => {}
+                        Err(e) => d.toast(ToastKind::Error, "That didn't work".into(), e.to_string().into(), cx),
                     });
                 })
                 .detach();
@@ -985,7 +1196,23 @@ impl Desktop {
         let (t1, t2, t3, t4) = (this.clone(), this.clone(), this.clone(), this.clone());
         let items = vec![
             MenuItem::new("Refresh", "refresh", move |_, cx| {
-                let _ = t1.update(cx, |_, cx| cx.notify());
+                let _ = t1.update(cx, |d, cx| {
+                    d.load_desktop(cx);
+                    d.refresh_bin(cx);
+                });
+            }),
+            MenuItem::separator(),
+            MenuItem::new("New folder", "new-folder", {
+                let t = this.clone();
+                move |w, cx| {
+                    let _ = t.update(cx, |d, cx| d.new_on_desktop(true, w, cx));
+                }
+            }),
+            MenuItem::new("New text document", "new-file", {
+                let t = this.clone();
+                move |w, cx| {
+                    let _ = t.update(cx, |d, cx| d.new_on_desktop(false, w, cx));
+                }
             }),
             MenuItem::separator(),
             MenuItem::new("Open Terminal", "terminal", move |w, cx| {
@@ -1018,17 +1245,313 @@ impl Desktop {
         self.show_menu(pos, items, cx);
     }
 
+    fn desktop_dir(&self) -> String {
+        fenestra_core::paths::join(&self.server.home, "Desktop")
+    }
+
+    /// Reads ~/Desktop on the server for the desktop's file icons.
+    pub fn load_desktop(&mut self, cx: &mut Context<Self>) {
+        let session = self.server.session.clone();
+        let dir = self.desktop_dir();
+        let fut = ui::io(cx, async move { session.list_dir(&dir).await });
+        cx.spawn(async move |this, cx| {
+            let list = match fut.await {
+                Ok(Ok(v)) => v,
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |d, cx| {
+                let mut list: Vec<_> = list.into_iter().filter(|e| !e.is_hidden()).collect();
+                fenestra_core::paths::sort_entries(&mut list);
+                let same = list.len() == d.desk_files.len()
+                    && list
+                        .iter()
+                        .zip(&d.desk_files)
+                        .all(|(a, b)| a.path == b.path && a.kind == b.kind);
+                if !same {
+                    d.desk_files = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn open_desktop_icon(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = DESKTOP_ICONS.len();
+        if i >= n {
+            if let Some(e) = self.desk_files.get(i - n).cloned() {
+                let launch = if e.is_dir() {
+                    Launch::Explorer(Some(e.path.clone()))
+                } else if fenestra_core::archive::Format::detect(&e.name).is_some() {
+                    Launch::Explorer(Some(explorer::zip_path(&e.path, "")))
+                } else if fenestra_core::paths::is_image(&e.name) {
+                    Launch::Photos(e.path.clone())
+                } else {
+                    Launch::Notepad(Some(e.path.clone()))
+                };
+                self.open(launch, window, cx);
+            }
+            return;
+        }
         let launch = match i {
             0 => Launch::Explorer(Some("/".into())),
-            1 => Launch::Explorer(None),
-            2 => Launch::Terminal {
+            1 => Launch::Explorer(Some(explorer::RECYCLE.into())),
+            2 => Launch::Explorer(None),
+            3 => Launch::Terminal {
                 dir: None,
                 command: None,
             },
             _ => Launch::Settings(None),
         };
         self.open(launch, window, cx);
+    }
+
+    fn desktop_icon_menu(&mut self, i: usize, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let n = DESKTOP_ICONS.len();
+        let t1 = this.clone();
+        let mut items = vec![MenuItem::new("Open", "folder", move |w, cx| {
+            let _ = t1.update(cx, |d, cx| d.open_desktop_icon(i, w, cx));
+        })];
+        if i == 1 {
+            let t2 = this.clone();
+            let ctx = self.app_ctx_plain(this.clone());
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::new("Empty Recycle Bin", "bin", move |_, cx| {
+                    let (t2, ctx, ctx2) = (t2.clone(), ctx.clone(), ctx.clone());
+                    let d = Dialog::confirm(
+                        "Empty the Recycle Bin?",
+                        "Everything in it is deleted for good.",
+                        "Empty Recycle Bin",
+                        move |_, cx| {
+                            let server = ctx.server.clone();
+                            let fut =
+                                ui::io(cx, async move { server.delete_from_trash(&[]).await });
+                            let t2 = t2.clone();
+                            cx.spawn(async move |cx| {
+                                let res = fut.await;
+                                let _ = t2.update(cx, |d, cx| {
+                                    if let Ok(Err(e)) | Err(e) = res {
+                                        d.toast(
+                                            ToastKind::Error,
+                                            "Couldn't empty it".into(),
+                                            e.to_string().into(),
+                                            cx,
+                                        );
+                                    }
+                                    d.refresh_bin(cx);
+                                });
+                            })
+                            .detach();
+                        },
+                    )
+                    .danger();
+                    ctx2.dialog_app(d, cx);
+                })
+                .enabled(self.bin_full)
+                .danger(),
+            );
+        } else if i >= n {
+            if let Some(e) = self.desk_files.get(i - n).cloned() {
+                let (t3, t4) = (this.clone(), this.clone());
+                let path = e.path.clone();
+                let p2 = e.path.clone();
+                items.push(MenuItem::separator());
+                items.push(MenuItem::new("Delete", "bin", move |_, cx| {
+                    let p = path.clone();
+                    let _ = t3.update(cx, |d, cx| {
+                        let server = d.server.clone();
+                        let fut = ui::io(cx, async move { server.trash(&[p]).await });
+                        cx.spawn(async move |this, cx| {
+                            let res = fut.await;
+                            let _ = this.update(cx, |d, cx| {
+                                if let Ok(Err(e)) | Err(e) = res {
+                                    d.toast(
+                                        ToastKind::Error,
+                                        "Couldn't delete it".into(),
+                                        e.to_string().into(),
+                                        cx,
+                                    );
+                                }
+                                d.refresh_bin(cx);
+                                d.load_desktop(cx);
+                            });
+                        })
+                        .detach();
+                    });
+                }));
+                items.push(MenuItem::new("Properties", "info", move |w, cx| {
+                    let p = p2.clone();
+                    let _ = t4.update(cx, |d, cx| d.open(Launch::Properties(p), w, cx));
+                }));
+            }
+        }
+        self.show_menu(pos, items, cx);
+    }
+
+    /// New folder or text document on the desktop (in ~/Desktop).
+    fn new_on_desktop(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.desktop_dir();
+        let this = cx.entity().downgrade();
+        let (title, initial) = if folder {
+            ("New folder", "New folder")
+        } else {
+            ("New text document", "New text document.txt")
+        };
+        let d = Dialog::prompt(
+            title,
+            "It goes on your desktop (the Desktop folder in your home).",
+            initial,
+            "Create",
+            cx,
+            move |name, _, cx| {
+                let name = name.trim().to_string();
+                if name.is_empty() || name.contains('/') {
+                    return;
+                }
+                let Some(d) = this.upgrade() else { return };
+                let session = d.read(cx).server.session.clone();
+                let dir = dir.clone();
+                let fut = ui::io(cx, async move {
+                    session
+                        .exec(&format!(
+                            "mkdir -p {}",
+                            fenestra_core::quote::sh_quote(&dir)
+                        ))
+                        .await?;
+                    let p = fenestra_core::paths::join(&dir, &name);
+                    if session.exists(&p).await? {
+                        anyhow::bail!("Something called {name} is already on the desktop.");
+                    }
+                    if folder {
+                        session.mkdir(&p).await
+                    } else {
+                        session.write_file(&p, b"").await
+                    }
+                });
+                let this = this.clone();
+                cx.spawn(async move |cx| {
+                    let res = fut.await;
+                    let _ = this.update(cx, |d, cx| {
+                        if let Ok(Err(e)) | Err(e) = res {
+                            d.toast(
+                                ToastKind::Error,
+                                "Couldn't create it".into(),
+                                e.to_string().into(),
+                                cx,
+                            );
+                        }
+                        d.load_desktop(cx);
+                    });
+                })
+                .detach();
+            },
+        );
+        self.show_dialog(d, window, cx);
+    }
+
+    // ----- the assistant -----
+
+    pub fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flyout = Flyout::None;
+        self.menu = None;
+        if self.assistant.is_none() {
+            let app = self.app_ctx(0, cx);
+            let a = cx.new(|cx| Assistant::new(app, window, cx));
+            let sub = cx.subscribe(&a, |this, _, ev, cx| match ev {
+                AssistantEvent::Close => {
+                    this.assistant_open = false;
+                    cx.notify();
+                }
+            });
+            self._subs.push(sub);
+            self.assistant = Some(a);
+            self.assistant_open = true;
+        } else {
+            self.assistant_open = !self.assistant_open;
+        }
+        if self.assistant_open {
+            if let Some(a) = self.assistant.clone() {
+                let input = a.read(cx).input();
+                input.focus_handle(cx).focus(window);
+            }
+        } else {
+            self.focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    // ----- Alt+Tab -----
+
+    /// Windows from most to least recently used.
+    fn recent_windows(&self) -> Vec<usize> {
+        self.windows.iter().rev().map(|w| w.id).collect()
+    }
+
+    fn switch(&mut self, step: isize, cx: &mut Context<Self>) {
+        let n = self.windows.len();
+        if n == 0 {
+            return;
+        }
+        let cur = self.switcher.unwrap_or(0) as isize;
+        let next = if self.switcher.is_none() {
+            if step > 0 {
+                1.min(n as isize - 1)
+            } else {
+                n as isize - 1
+            }
+        } else {
+            (cur + step).rem_euclid(n as isize)
+        };
+        self.switcher = Some(next as usize);
+        self.flyout = Flyout::None;
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn finish_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.switcher.take() {
+            if let Some(id) = self.recent_windows().get(i).copied() {
+                self.activate(id, window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    // ----- snap layouts -----
+
+    fn snap_to(&mut self, id: usize, zone: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            if w.restore.is_none() {
+                w.restore = Some(w.bounds);
+            }
+            w.maximized = false;
+            w.bounds = zone;
+        }
+        self.snap_menu = None;
+        cx.notify();
+    }
+
+    fn snap_hover(
+        &mut self,
+        id: usize,
+        on_button: Option<bool>,
+        on_menu: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut b, mut m) = match self.snap_menu {
+            Some((w, b, m)) if w == id => (b, m),
+            _ => (false, false),
+        };
+        if let Some(x) = on_button {
+            b = x;
+        }
+        if let Some(x) = on_menu {
+            m = x;
+        }
+        self.snap_menu = if b || m { Some((id, b, m)) } else { None };
+        cx.notify();
     }
 
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
@@ -1057,6 +1580,8 @@ fn alias_match(kind: AppKind, q: &str) -> bool {
             "control", "update", "network", "theme", "about", "disk", "storage",
         ],
         AppKind::Notepad => &["text", "edit", "editor"],
+        AppKind::Store => &["install", "apt", "package", "software", "app store"],
+        AppKind::Claude => &["ai", "chat", "assistant", "ask", "help"],
         _ => &[],
     };
     words.iter().any(|w| w.starts_with(q) || q.starts_with(w))
@@ -1126,6 +1651,16 @@ impl Render for Desktop {
                     this.open(Launch::Explorer(None), w, cx)
                 }))
                 .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
+                .on_action(
+                    cx.listener(|this, _: &ToggleAssistant, w, cx| this.toggle_assistant(w, cx)),
+                )
+                .on_action(cx.listener(|this, _: &SwitchNext, _, cx| this.switch(1, cx)))
+                .on_action(cx.listener(|this, _: &SwitchPrev, _, cx| this.switch(-1, cx)))
+                .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, w, cx| {
+                    if this.switcher.is_some() && !e.modifiers.alt && !e.modifiers.control {
+                        this.finish_switch(w, cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &CloseActiveWindow, _, cx| {
                     if let Some(id) = this.active_id() {
                         this.close(id, cx);
@@ -1193,6 +1728,21 @@ impl Render for Desktop {
                     ),
             );
         }
+        if self.assistant_open {
+            if let Some(a) = &self.assistant {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(crate::assistant::WIDTH))
+                        .h(self.viewport.height - px(TASKBAR))
+                        .shadow(shadow(&t, 0., 40.))
+                        .occlude()
+                        .child(a.clone()),
+                );
+            }
+        }
         root = root.child(self.render_taskbar(&t, window, cx));
         root = match self.flyout {
             Flyout::Start => root.child(self.render_start(&t, window, cx)),
@@ -1200,7 +1750,9 @@ impl Render for Desktop {
                 .child(self.render_start(&t, window, cx))
                 .child(self.render_power(&t, cx)),
             Flyout::Quick => root.child(self.render_quick(&t, cx)),
-            Flyout::Calendar => root.child(self.render_calendar(&t)),
+            Flyout::Calendar => root
+                .child(self.render_calendar(&t, cx))
+                .child(self.render_notices(&t, cx)),
             Flyout::None => root,
         };
         if let Some(menu) = &self.menu {
@@ -1221,6 +1773,12 @@ impl Render for Desktop {
         }
         if let Some(d) = &self.dialog {
             root = root.child(self.render_dialog(d, &t, window, cx));
+        }
+        if self.switcher.is_some() {
+            root = root.child(self.render_switcher(&t, cx));
+        }
+        if self.uac.is_some() {
+            root = root.child(self.render_uac(&t, window, cx));
         }
         if self.drag.is_some() {
             let this = cx.entity().downgrade();
@@ -1257,14 +1815,41 @@ impl Desktop {
             a: 0.12,
             ..gpui::rgb(0xffffff)
         };
+        let mut all: Vec<(String, &'static str)> = DESKTOP_ICONS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, ic))| {
+                let ic: &'static str = if i == 1 && self.bin_full {
+                    "recycle-full"
+                } else {
+                    ic
+                };
+                (n.to_string(), ic)
+            })
+            .collect();
+        for e in &self.desk_files {
+            let ic = if fenestra_core::archive::Format::detect(&e.name).is_some() && !e.is_dir() {
+                "file-zip"
+            } else {
+                crate::assets::file_icon(
+                    &e.name,
+                    e.is_dir(),
+                    e.kind == fenestra_core::EntryKind::Link,
+                )
+            };
+            all.push((e.name.clone(), ic));
+        }
         div()
             .absolute()
             .top(px(8.))
             .left(px(8.))
+            .h(self.viewport.height - px(TASKBAR + 16.))
             .flex()
             .flex_col()
+            .flex_wrap()
+            .content_start()
             .gap(px(4.))
-            .children(DESKTOP_ICONS.iter().enumerate().map(|(i, (name, ic))| {
+            .children(all.into_iter().enumerate().map(|(i, (name, ic))| {
                 let selected = self.selected_icon == Some(i);
                 div()
                     .id(("desk-icon", i))
@@ -1286,23 +1871,22 @@ impl Desktop {
                         // White text with a soft dark copy behind it, so it reads on any wallpaper.
                         div()
                             .relative()
+                            .w_full()
+                            .px(px(2.))
                             .text_size(px(12.))
                             .text_center()
+                            .max_h(px(34.))
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .absolute()
                                     .top(px(1.))
-                                    .left(px(1.))
+                                    .left(px(3.))
                                     .w_full()
                                     .text_color(gpui::rgba(0x000000aa))
-                                    .child(name.to_string()),
+                                    .child(name.clone()),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .text_color(gpui::rgb(0xffffff))
-                                    .child(name.to_string()),
-                            ),
+                            .child(div().relative().text_color(gpui::rgb(0xffffff)).child(name)),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1316,7 +1900,163 @@ impl Desktop {
                             cx.notify();
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.selected_icon = Some(i);
+                            this.desktop_icon_menu(i, e.position, cx);
+                        }),
+                    )
             }))
+    }
+
+    fn render_switcher(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let pick = self.switcher.unwrap_or(0);
+        let ids = self.recent_windows();
+        let hover = t.hover;
+        div()
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("switcher")
+                    .max_w(self.viewport.width - px(80.))
+                    .p(px(16.))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(12.))
+                    .rounded(px(10.))
+                    .bg(gpui::Rgba {
+                        a: 0.98,
+                        ..t.flyout
+                    })
+                    .border_1()
+                    .border_color(t.stroke_strong)
+                    .shadow(shadow(t, 16., 48.))
+                    .occlude()
+                    .children(ids.into_iter().enumerate().filter_map(|(i, id)| {
+                        let w = self.windows.iter().find(|w| w.id == id)?;
+                        let chosen = i == pick;
+                        Some(
+                            div()
+                                .id(("switch", i))
+                                .w(px(200.))
+                                .h(px(132.))
+                                .p(px(10.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(if chosen {
+                                    t.accent
+                                } else {
+                                    gpui::Rgba { a: 0., ..t.accent }
+                                })
+                                .hover(move |s| s.bg(hover))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(icon(w.kind.icon(), 16.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(12.))
+                                                .child(w.title.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .rounded(px(6.))
+                                        .bg(t.layer)
+                                        .border_1()
+                                        .border_color(t.stroke)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon(w.kind.icon(), 44.)),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.switcher = None;
+                                    this.activate(id, window, cx);
+                                })),
+                        )
+                    })),
+            )
+    }
+
+    fn render_snap_menu(&self, id: usize, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let a = self.area();
+        let (x0, y0, w, h) = (a.origin.x, a.origin.y, a.size.width, a.size.height);
+        let zone = |fx: f32, fy: f32, fw: f32, fh: f32| {
+            Bounds::new(point(x0 + w * fx, y0 + h * fy), size(w * fw, h * fh))
+        };
+        // Each layout: its zones as fractions of the screen.
+        let layouts: Vec<Vec<(f32, f32, f32, f32)>> = vec![
+            vec![(0., 0., 0.5, 1.), (0.5, 0., 0.5, 1.)],
+            vec![(0., 0., 0.66, 1.), (0.66, 0., 0.34, 1.)],
+            vec![(0., 0., 0.5, 1.), (0.5, 0., 0.5, 0.5), (0.5, 0.5, 0.5, 0.5)],
+            vec![
+                (0., 0., 0.5, 0.5),
+                (0.5, 0., 0.5, 0.5),
+                (0., 0.5, 0.5, 0.5),
+                (0.5, 0.5, 0.5, 0.5),
+            ],
+        ];
+        let accent = t.accent;
+        let tile = t.control;
+        let mut panel = div()
+            .id(("snap-menu", id))
+            .absolute()
+            .top(px(TITLEBAR + 2.))
+            .right(px(50.))
+            .p(px(10.))
+            .flex()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .bg(t.menu)
+            .border_1()
+            .border_color(t.stroke_strong)
+            .shadow(shadow(t, 8., 24.))
+            .occlude()
+            .on_hover(
+                cx.listener(move |this, h: &bool, _, cx| this.snap_hover(id, None, Some(*h), cx)),
+            );
+        for (li, l) in layouts.into_iter().enumerate() {
+            let mut box_ = div().relative().w(px(64.)).h(px(44.));
+            for (zi, (fx, fy, fw, fh)) in l.into_iter().enumerate() {
+                let z = zone(fx, fy, fw, fh);
+                box_ = box_.child(
+                    div()
+                        .id(("snap-zone", li * 10 + zi))
+                        .absolute()
+                        .left(px(64. * fx + 1.))
+                        .top(px(44. * fy + 1.))
+                        .w(px(64. * fw - 2.))
+                        .h(px(44. * fh - 2.))
+                        .rounded(px(3.))
+                        .bg(tile)
+                        .border_1()
+                        .border_color(t.control_border)
+                        .hover(move |s| s.bg(accent))
+                        .on_click(cx.listener(move |this, _, _, cx| this.snap_to(id, z, cx))),
+                );
+            }
+            panel = panel.child(box_);
+        }
+        panel
     }
 
     fn render_window(&self, w: &Win, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1432,7 +2172,13 @@ impl Desktop {
                         if w.maximized { "restore" } else { "maximize" },
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_maximize(id, cx))),
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.snap_hover(id, Some(*h), None, cx)
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.snap_menu = None;
+                        this.toggle_maximize(id, cx)
+                    })),
                 )
                 .child(
                     caption("close", "close", true)
@@ -1504,7 +2250,15 @@ impl Desktop {
                 .child(handle(Edge::NE, CursorStyle::ResizeUpRightDownLeft))
                 .child(handle(Edge::SW, CursorStyle::ResizeUpRightDownLeft));
         }
-        frame
+        if matches!(self.snap_menu, Some((sid, _, _)) if sid == id) && !w.maximized {
+            frame = frame.child(self.render_snap_menu(id, t, cx));
+        }
+        let top = b.origin.y;
+        frame.with_animation(
+            ("win-open", id),
+            Animation::new(Duration::from_millis(170)).with_easing(ease_out_quint()),
+            move |el, d| el.opacity(d).top(top + px(14. * (1. - d))),
+        )
     }
 
     fn render_taskbar(
@@ -1548,6 +2302,12 @@ impl Desktop {
             tb_button("tb-search".into())
                 .child(glyph("search", 20., t.text))
                 .on_click(cx.listener(|this, _, w, cx| this.toggle_flyout(Flyout::Start, w, cx))),
+        );
+        center = center.child(
+            tb_button("tb-assistant".into())
+                .when(self.assistant_open, |d| d.bg(t.hover))
+                .child(icon("assistant", 24.))
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_assistant(w, cx))),
         );
         for kind in kinds {
             let running = self.windows.iter().any(|w| w.kind == kind);
@@ -1619,7 +2379,48 @@ impl Desktop {
                         cx.listener(|this, _, w, cx| this.toggle_flyout(Flyout::Calendar, w, cx)),
                     ),
             )
-            .child(glyph("bell", 16., t.text_muted).mx(px(6.)))
+            .child(
+                div()
+                    .id("tb-bell")
+                    .h(px(40.))
+                    .px(px(8.))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .hover(move |s| s.bg(hover))
+                    .child(glyph(
+                        "bell",
+                        16.,
+                        if self.unseen > 0 {
+                            t.text
+                        } else {
+                            t.text_muted
+                        },
+                    ))
+                    .when(self.unseen > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(6.))
+                                .right(px(3.))
+                                .min_w(px(14.))
+                                .h(px(14.))
+                                .px(px(3.))
+                                .rounded_full()
+                                .bg(t.accent)
+                                .text_color(t.on_accent)
+                                .text_size(px(9.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(self.unseen.min(9).to_string()),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(|this, _, w, cx| this.toggle_flyout(Flyout::Calendar, w, cx)),
+                    ),
+            )
             .child(
                 // The thin strip at the far right: show the desktop.
                 div()
@@ -1642,11 +2443,13 @@ impl Desktop {
             .left_0()
             .w_full()
             .h(px(TASKBAR))
+            .overflow_hidden()
             .bg(t.taskbar)
             .border_t_1()
             .border_color(t.stroke)
             .flex()
             .items_center()
+            .child(self.frost(px(0.), px(0.), cx))
             .child(div().flex_1())
             .child(center)
             .child(div().flex_1().flex().justify_end().child(tray))
@@ -1703,6 +2506,8 @@ impl Desktop {
                         },
                     ),
                     ("Task Manager".into(), "taskmgr", Launch::TaskManager(None)),
+                    ("Claude".into(), "claude", Launch::Claude),
+                    ("Store".into(), "store", Launch::Store),
                     ("Settings".into(), "settings", Launch::Settings(None)),
                     ("Notepad".into(), "notepad", Launch::Notepad(None)),
                     (
@@ -1913,6 +2718,7 @@ impl Desktop {
             .border_color(t.stroke_strong)
             .shadow(shadow(t, 16., 40.))
             .occlude()
+            .child(self.frost(left, px(TASKBAR + 12.), cx))
             .child(search)
             .child(body)
             .child(footer)
@@ -2037,6 +2843,7 @@ impl Desktop {
             .border_color(t.stroke_strong)
             .shadow(shadow(t, 16., 40.))
             .occlude()
+            .child(self.frost(self.viewport.width - px(372.), px(TASKBAR + 12.), cx))
             .child(
                 div()
                     .p(px(20.))
@@ -2153,7 +2960,134 @@ impl Desktop {
             )
     }
 
-    fn render_calendar(&self, t: &Theme) -> impl IntoElement {
+    /// The notification center, above the calendar.
+    fn render_notices(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = t.hover;
+        let list = self.notices.iter().take(6).enumerate().map(|(i, n)| {
+            let (g, c) = match n.kind {
+                ToastKind::Success => ("check", t.success),
+                ToastKind::Error => ("error", t.danger),
+                ToastKind::Info => ("info", t.accent),
+            };
+            div()
+                .id(("notice", i))
+                .p(px(12.))
+                .flex()
+                .gap(px(10.))
+                .rounded(px(6.))
+                .bg(t.layer)
+                .border_1()
+                .border_color(t.stroke)
+                .hover(move |s| s.bg(hover))
+                .child(glyph(g, 16., c).mt(px(2.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(n.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(t.text_muted)
+                                        .child(n.at.format("%-I:%M %p").to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(t.text_muted)
+                                .max_h(px(48.))
+                                .overflow_hidden()
+                                .child(n.body.clone()),
+                        ),
+                )
+        });
+        div()
+            .id("notices")
+            .absolute()
+            .right(px(12.))
+            .bottom(px(TASKBAR + 12. + 418.))
+            .w(px(334.))
+            .max_h(self.viewport.height - px(TASKBAR + 12. + 418. + 12.))
+            .overflow_y_scroll()
+            .rounded(px(8.))
+            .bg(gpui::Rgba {
+                a: 0.98,
+                ..t.flyout
+            })
+            .border_1()
+            .border_color(t.stroke_strong)
+            .shadow(shadow(t, 16., 40.))
+            .occlude()
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Notifications"),
+                    )
+                    .when(!self.notices.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("clear-notices")
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .text_size(px(12.))
+                                .hover(move |s| s.bg(hover))
+                                .child("Clear all")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notices.clear();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .when(self.notices.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .py(px(18.))
+                                .text_center()
+                                .text_size(px(13.))
+                                .text_color(t.text_muted)
+                                .child("No new notifications"),
+                        )
+                    })
+                    .children(list),
+            )
+    }
+
+    fn render_calendar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Local::now();
         let first = now.with_day(1).unwrap();
         let lead = first.weekday().num_days_from_sunday() as i64;
@@ -2177,16 +3111,19 @@ impl Desktop {
         }
         let today = now.day();
         div()
+            .id("calendar")
             .absolute()
             .right(px(12.))
             .bottom(px(TASKBAR + 12.))
             .w(px(334.))
             .rounded(px(8.))
+            .overflow_hidden()
             .bg(t.flyout)
             .border_1()
             .border_color(t.stroke_strong)
             .shadow(shadow(t, 16., 40.))
             .occlude()
+            .child(self.frost(self.viewport.width - px(346.), px(TASKBAR + 12.), cx))
             .child(
                 div()
                     .px(px(16.))

@@ -4,8 +4,11 @@
 mod app;
 mod apps;
 mod assets;
+mod assistant;
+mod chat;
 mod desktop;
 mod monitor;
+mod secrets;
 mod signin;
 mod text_input;
 mod theme;
