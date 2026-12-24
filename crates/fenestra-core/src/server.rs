@@ -121,7 +121,13 @@ impl Server {
             sh_quote(unit),
             lines.min(2000)
         );
-        Ok(self.session.exec_admin(&cmd, self.is_root()).await?.stdout)
+        match self.session.exec_admin(&cmd, self.is_root()).await {
+            Ok(out) => Ok(out.stdout),
+            Err(e) if e.is::<crate::ssh::SudoPasswordNeeded>() => {
+                Ok(self.session.exec(&cmd).await?.stdout)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn disks(&self) -> anyhow::Result<Vec<Disk>> {
@@ -162,6 +168,17 @@ impl Server {
     }
 
     /// The server's clock, as the server reads it.
+    /// Installs every available update (needs admin rights).
+    pub async fn upgrade_all(&self) -> anyhow::Result<()> {
+        let cmd = "export DEBIAN_FRONTEND=noninteractive; apt-get upgrade -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
+        self.session
+            .exec_admin(cmd, self.is_root())
+            .await?
+            .into_result()
+            .map_err(sudo_hint)?;
+        Ok(())
+    }
+
     pub async fn clock(&self) -> anyhow::Result<String> {
         Ok(self
             .session
@@ -212,8 +229,8 @@ impl Server {
 
 fn sudo_hint(e: anyhow::Error) -> anyhow::Error {
     let s = e.to_string();
-    if s.contains("a password is required") || s.contains("sudo:") {
-        anyhow::anyhow!("This needs admin rights, and sudo wants a password. Run it in Terminal with sudo, or sign in as root.")
+    if s.contains("not in the sudoers") || s.contains("may not run sudo") {
+        anyhow::anyhow!("This account isn't allowed to use sudo on this server, so it can't make admin changes. Sign in as an admin user or as root.")
     } else {
         e
     }

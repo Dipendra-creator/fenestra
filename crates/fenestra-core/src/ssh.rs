@@ -212,6 +212,29 @@ struct Inner {
     pub port: u16,
     pub user: String,
     fingerprint: String,
+    /// The sudo password, kept in memory for this connection only, after the
+    /// person typed it into the elevation prompt. Never written anywhere.
+    sudo: Mutex<Option<String>>,
+}
+
+/// An admin command needs the sudo password and none is set yet. Ask the
+/// person for it, pass it to [`Session::set_sudo_password`], then try again.
+#[derive(Debug, thiserror::Error)]
+#[error("this needs the administrator (sudo) password")]
+pub struct SudoPasswordNeeded;
+
+/// The sudo password someone typed was wrong.
+#[derive(Debug, thiserror::Error)]
+#[error("that password didn't work")]
+pub struct SudoPasswordWrong;
+
+fn needs_password(stderr: &str) -> bool {
+    let s = stderr.to_lowercase();
+    s.contains("a password is required")
+        || s.contains("a terminal is required")
+        || s.contains("no password was provided")
+        || s.contains("incorrect password")
+        || s.contains("sorry, try again")
 }
 
 impl Session {
@@ -314,6 +337,7 @@ impl Session {
                 port: opts.port,
                 user: opts.user,
                 fingerprint,
+                sudo: Mutex::new(None),
             }),
         })
     }
@@ -372,13 +396,128 @@ impl Session {
 
     /// Runs a command that needs root: plain when we are root, else through
     /// `sudo -n`, which fails at once instead of waiting for a password.
+    /// Runs `command` and feeds `input` to its standard input.
+    pub async fn exec_input(&self, command: &str, input: &[u8]) -> anyhow::Result<Output> {
+        let mut channel = self.inner.handle.channel_open_session().await?;
+        channel.exec(true, command).await?;
+        channel.data(input).await?;
+        channel.eof().await?;
+        let mut out = Output::default();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+                ChannelMsg::ExtendedData { data, ext: 1 } => stderr.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => out.status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        out.stdout = String::from_utf8_lossy(&stdout).into_owned();
+        out.stderr = String::from_utf8_lossy(&stderr).into_owned();
+        Ok(out)
+    }
+
+    /// Runs `command` as root: directly when signed in as root, otherwise
+    /// through sudo. When sudo wants a password that hasn't been given yet,
+    /// this fails with [`SudoPasswordNeeded`].
     pub async fn exec_admin(&self, command: &str, is_root: bool) -> anyhow::Result<Output> {
         if is_root {
-            self.exec(command).await
-        } else {
-            self.exec(&format!("sudo -n sh -c {}", sh_quote(command)))
-                .await
+            return self.exec(command).await;
         }
+        let password = self.inner.sudo.lock().unwrap().clone();
+        let out = match &password {
+            Some(pw) => {
+                let mut input = pw.clone().into_bytes();
+                input.push(b'\n');
+                self.exec_input(
+                    &format!("sudo -S -p '' sh -c {}", sh_quote(command)),
+                    &input,
+                )
+                .await?
+            }
+            None => {
+                self.exec(&format!("sudo -n sh -c {}", sh_quote(command)))
+                    .await?
+            }
+        };
+        if !out.ok() && needs_password(&out.stderr) {
+            if password.is_some() {
+                // The saved password stopped working (it was changed).
+                *self.inner.sudo.lock().unwrap() = None;
+            }
+            return Err(SudoPasswordNeeded.into());
+        }
+        Ok(out)
+    }
+
+    /// Checks a sudo password and, when it works, keeps it in memory for this
+    /// connection so admin commands stop asking.
+    pub async fn set_sudo_password(&self, password: &str) -> anyhow::Result<()> {
+        let mut input = password.as_bytes().to_vec();
+        input.push(b'\n');
+        let out = self.exec_input("sudo -k; sudo -S -p '' -v", &input).await?;
+        if out.ok() {
+            *self.inner.sudo.lock().unwrap() = Some(password.to_string());
+            Ok(())
+        } else if needs_password(&out.stderr) {
+            Err(SudoPasswordWrong.into())
+        } else {
+            out.into_result()?;
+            Ok(())
+        }
+    }
+
+    /// Whether a sudo password is held for this connection.
+    pub fn has_sudo_password(&self) -> bool {
+        self.inner.sudo.lock().unwrap().is_some()
+    }
+
+    /// Starts a long-running command without a terminal and streams its
+    /// output: for programs that talk in lines, like Claude Code.
+    pub async fn spawn(&self, command: &str) -> anyhow::Result<Spawned> {
+        let channel = self.inner.handle.channel_open_session().await?;
+        channel.exec(true, command).await?;
+        let (in_tx, mut in_rx) = mpsc::unbounded_channel::<ShellInput>();
+        let (out_tx, out_rx) = mpsc::unbounded_channel::<ProcessEvent>();
+        tokio::spawn(async move {
+            let (mut read, write) = channel.split();
+            loop {
+                tokio::select! {
+                    msg = read.wait() => match msg {
+                        Some(ChannelMsg::Data { data }) => {
+                            if out_tx.send(ProcessEvent::Stdout(data.to_vec())).is_err() { break; }
+                        }
+                        Some(ChannelMsg::ExtendedData { data, .. }) => {
+                            if out_tx.send(ProcessEvent::Stderr(data.to_vec())).is_err() { break; }
+                        }
+                        Some(ChannelMsg::ExitStatus { exit_status }) => {
+                            let _ = out_tx.send(ProcessEvent::Exited(Some(exit_status)));
+                        }
+                        Some(ChannelMsg::Close) | None => {
+                            let _ = out_tx.send(ProcessEvent::Closed);
+                            break;
+                        }
+                        _ => {}
+                    },
+                    input = in_rx.recv() => match input {
+                        Some(ShellInput::Data(bytes)) => {
+                            if write.data_bytes(bytes).await.is_err() { break; }
+                        }
+                        Some(ShellInput::Resize { .. }) => {}
+                        Some(ShellInput::Close) | None => {
+                            let _ = write.eof().await;
+                            let _ = write.close().await;
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Spawned {
+            input: in_tx,
+            output: Some(out_rx),
+        })
     }
 
     async fn sftp(&self) -> anyhow::Result<&SftpSession> {
@@ -708,6 +847,42 @@ impl Shell {
 
     pub fn take_output(&mut self) -> Option<mpsc::UnboundedReceiver<ShellEvent>> {
         self.output.take()
+    }
+}
+
+#[derive(Debug)]
+pub enum ProcessEvent {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    Exited(Option<u32>),
+    Closed,
+}
+
+/// A running command started with [`Session::spawn`].
+pub struct Spawned {
+    input: mpsc::UnboundedSender<ShellInput>,
+    output: Option<mpsc::UnboundedReceiver<ProcessEvent>>,
+}
+
+impl Spawned {
+    pub fn send(&self, bytes: impl Into<Vec<u8>>) -> bool {
+        self.input.send(ShellInput::Data(bytes.into())).is_ok()
+    }
+
+    /// Closes standard input and the channel. The program on the server gets
+    /// end-of-file and usually stops.
+    pub fn close(&self) {
+        let _ = self.input.send(ShellInput::Close);
+    }
+
+    pub fn take_output(&mut self) -> Option<mpsc::UnboundedReceiver<ProcessEvent>> {
+        self.output.take()
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.input.send(ShellInput::Close);
     }
 }
 

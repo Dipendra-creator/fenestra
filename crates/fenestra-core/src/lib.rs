@@ -5,6 +5,10 @@
 //! hands it a future with [`Engine::run`] and awaits the answer on its own
 //! executor, so the UI thread never blocks.
 
+pub mod ai;
+pub mod archive;
+pub mod claude_code;
+pub mod extras;
 pub mod parse;
 pub mod paths;
 pub mod quote;
@@ -16,7 +20,10 @@ pub mod terminal;
 use std::future::Future;
 
 pub use server::{Power, Server, ServiceAction};
-pub use ssh::{Auth, ConnectError, ConnectOptions, Entry, EntryKind, Session, Shell, ShellEvent};
+pub use ssh::{
+    Auth, ConnectError, ConnectOptions, Entry, EntryKind, ProcessEvent, Session, Shell, ShellEvent,
+    Spawned, SudoPasswordNeeded, SudoPasswordWrong,
+};
 pub use store::{AuthKind, Profile, Store};
 
 /// Owns the async runtime that all SSH work runs on.

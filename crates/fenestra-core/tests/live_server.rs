@@ -204,3 +204,228 @@ fn shell_echoes() {
         s.disconnect().await;
     });
 }
+
+#[test]
+fn archives_round_trip() {
+    use fenestra_core::archive::Format;
+    use fenestra_core::extras::ToolCache;
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        let server = Server::open(s.clone()).await.unwrap();
+        let cache = ToolCache::default();
+        let base = format!("{}/fenestra-archive-test", server.home);
+        s.exec(&format!(
+            "rm -rf {base}; mkdir -p '{base}/site/css' && printf hello > '{base}/site/index.html' && printf body > '{base}/site/css/main.css' && printf x > '{base}/read me.txt'"
+        ))
+        .await
+        .unwrap();
+        let tools = server.archive_tools(&cache).await.unwrap();
+        let mut formats = vec![Format::TarGz];
+        if tools.zip && tools.unzip {
+            formats.push(Format::Zip);
+        }
+        if tools.seven.is_some() {
+            formats.push(Format::SevenZip);
+        }
+        for f in formats {
+            let names = vec!["site".to_string(), "read me.txt".to_string()];
+            let out = server
+                .compress(&cache, &base, &names, "bundle", f)
+                .await
+                .unwrap_or_else(|e| panic!("{f:?}: {e}"));
+            assert!(out.ends_with(f.extension()), "{out}");
+            let entries = server.list_archive(&cache, &out).await.unwrap();
+            let top = fenestra_core::archive::children(&entries, "");
+            let top_names: Vec<_> = top.iter().map(|e| e.name().to_string()).collect();
+            assert_eq!(top_names, ["site", "read me.txt"], "{f:?}");
+            assert!(top[0].is_dir);
+            let inner = fenestra_core::archive::children(&entries, "site");
+            assert!(inner.iter().any(|e| e.path == "site/index.html" && e.size == 5));
+            // Extract all goes into a new folder named after the archive.
+            let dest = server.extract_all(&cache, &out).await.unwrap();
+            assert!(dest.ends_with("/bundle"), "{dest}");
+            let got = s.read_file(&format!("{dest}/site/css/main.css"), 100).await.unwrap();
+            assert_eq!(got, b"body");
+            // Copying one item out puts it straight into the target folder.
+            let pick = format!("{base}/pick");
+            s.mkdir(&pick).await.unwrap();
+            server
+                .extract_items(&cache, &out, &[("site/index.html".into(), false)], &pick)
+                .await
+                .unwrap();
+            assert_eq!(s.read_file(&format!("{pick}/index.html"), 100).await.unwrap(), b"hello");
+            server
+                .extract_items(&cache, &out, &[("site/css".into(), true)], &pick)
+                .await
+                .unwrap();
+            assert_eq!(s.read_file(&format!("{pick}/css/main.css"), 100).await.unwrap(), b"body");
+            assert!(!s.exists(&format!("{pick}/.fenestra-extract")).await.unwrap());
+            s.exec(&format!("rm -rf '{base}/pick' '{dest}' '{out}'")).await.unwrap();
+        }
+        s.exec(&format!("rm -rf {base}")).await.unwrap();
+        s.disconnect().await;
+    });
+}
+
+#[test]
+fn recycle_bin_round_trip() {
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        let server = Server::open(s.clone()).await.unwrap();
+        let p = format!("{}/fenestra trash test.txt", server.home);
+        s.write_file(&p, b"keep me").await.unwrap();
+        server.trash(std::slice::from_ref(&p)).await.unwrap();
+        assert!(!s.exists(&p).await.unwrap());
+        assert!(server.trash_has_items().await);
+        let items = server.list_trash().await.unwrap();
+        let item = items
+            .iter()
+            .find(|i| i.original == p)
+            .expect("in the bin")
+            .clone();
+        assert_eq!(item.size, 7);
+        server.restore(std::slice::from_ref(&item)).await.unwrap();
+        assert_eq!(s.read_file(&p, 100).await.unwrap(), b"keep me");
+        server.trash(std::slice::from_ref(&p)).await.unwrap();
+        let item = server
+            .list_trash()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|i| i.original == p)
+            .unwrap();
+        server
+            .delete_from_trash(std::slice::from_ref(&item.id))
+            .await
+            .unwrap();
+        assert!(!server
+            .list_trash()
+            .await
+            .unwrap()
+            .iter()
+            .any(|i| i.original == p));
+        assert!(server.trash(&["/etc".to_string()]).await.is_err());
+        s.disconnect().await;
+    });
+}
+
+/// Needs FENESTRA_TEST_SUDO=1 and a user who may use sudo with the password
+/// in FENESTRA_TEST_PASSWORD.
+#[test]
+fn sudo_password_is_asked_for_and_kept_in_memory() {
+    let Some(t) = target() else { return };
+    if std::env::var("FENESTRA_TEST_SUDO").is_err() {
+        return;
+    }
+    let pw = t.password.clone().expect("FENESTRA_TEST_PASSWORD");
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        s.exec("sudo -k").await.unwrap();
+        let err = s.exec_admin("id -u", false).await.expect_err("asks");
+        assert!(err.is::<fenestra_core::SudoPasswordNeeded>(), "{err}");
+        let err = s.set_sudo_password("not-it").await.expect_err("wrong");
+        assert!(err.is::<fenestra_core::SudoPasswordWrong>(), "{err}");
+        s.set_sudo_password(&pw).await.unwrap();
+        assert!(s.has_sudo_password());
+        let out = s.exec_admin("id -u", false).await.unwrap();
+        assert_eq!(out.stdout.trim(), "0");
+        s.disconnect().await;
+    });
+}
+
+#[test]
+fn spawned_programs_stream_lines() {
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        let mut p = s
+            .spawn("while IFS= read -r l; do echo \"got:$l\"; done")
+            .await
+            .unwrap();
+        let mut rx = p.take_output().unwrap();
+        p.send(b"one\ntwo\n".to_vec());
+        let mut text = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !text.contains("got:two") {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(fenestra_core::ProcessEvent::Stdout(b))) => {
+                    text.push_str(&String::from_utf8_lossy(&b))
+                }
+                Ok(Some(_)) => {}
+                _ => panic!("no output: {text}"),
+            }
+        }
+        assert_eq!(text, "got:one\ngot:two\n");
+        p.close();
+        s.disconnect().await;
+    });
+}
+
+/// Talks to a stand-in for Claude Code (tools/fake-claude.py, installed as
+/// `claude` for the test user) over the same protocol as the real one.
+#[test]
+fn claude_code_protocol_round_trip() {
+    use fenestra_core::claude_code::{self, CcEvent, CcSession, StartOptions};
+    let Some(t) = target() else { return };
+    if std::env::var("FENESTRA_TEST_FAKE_CLAUDE").is_err() {
+        return;
+    }
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        let home = s.home().await.unwrap();
+        let installed = claude_code::detect(&s)
+            .await
+            .unwrap()
+            .expect("claude found");
+        assert!(installed.version.contains("fake"), "{installed:?}");
+        let opts = StartOptions {
+            dir: home,
+            ..Default::default()
+        };
+        let (mut cc, mut rx) = CcSession::start(&s, &installed.path, &opts).await.unwrap();
+        assert!(cc.say("how is the disk?"));
+        let mut seen_text = false;
+        let mut finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !finished {
+            let ev = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("in time")
+                .expect("event");
+            match ev {
+                CcEvent::Text(t) if t.contains("how is the disk") => seen_text = true,
+                CcEvent::Permission {
+                    request_id,
+                    input,
+                    title,
+                    ..
+                } => {
+                    assert_eq!(title, "Run: df -h /");
+                    cc.answer(&request_id, true, &input);
+                }
+                CcEvent::ToolResult { ok, output, .. } => {
+                    assert!(ok);
+                    assert!(
+                        output.contains("Filesystem") || output.contains("Size"),
+                        "{output}"
+                    );
+                }
+                CcEvent::Finished { ok, .. } => {
+                    assert!(ok);
+                    finished = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(seen_text);
+        cc.close();
+        s.disconnect().await;
+    });
+}
