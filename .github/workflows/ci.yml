@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo test --workspace
+
+  # The engine against a real Ubuntu SSH server: host keys, key and password
+  # sign-in, commands, SFTP and an interactive shell.
+  live-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start an SSH server on port 2222
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server
+          sudo useradd -m -s /bin/bash fenestra
+          # A fresh random password for this run only.
+          PW="$(openssl rand -hex 16)"
+          echo "::add-mask::$PW"
+          echo "FENESTRA_TEST_PASSWORD=$PW" >> "$GITHUB_ENV"
+          echo "fenestra:$PW" | sudo chpasswd
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/id_ed25519"
+          sudo mkdir -p /home/fenestra/.ssh
+          sudo cp "$RUNNER_TEMP/id_ed25519.pub" /home/fenestra/.ssh/authorized_keys
+          sudo chown -R fenestra:fenestra /home/fenestra/.ssh
+          sudo chmod 700 /home/fenestra/.ssh && sudo chmod 600 /home/fenestra/.ssh/authorized_keys
+          printf 'Port 2222\nListenAddress 127.0.0.1\nPasswordAuthentication yes\nPubkeyAuthentication yes\nUsePAM yes\nSubsystem sftp /usr/lib/openssh/sftp-server\nPidFile /tmp/sshd-test.pid\n' > "$RUNNER_TEMP/sshd_config"
+          sudo mkdir -p /run/sshd
+          sudo /usr/sbin/sshd -f "$RUNNER_TEMP/sshd_config"
+      - name: Engine tests against it
+        env:
+          FENESTRA_TEST_HOST: 127.0.0.1
+          FENESTRA_TEST_PORT: "2222"
+          FENESTRA_TEST_USER: fenestra
+        run: FENESTRA_TEST_KEY="$RUNNER_TEMP/id_ed25519" cargo test -p fenestra-core --test live_server -- --nocapture

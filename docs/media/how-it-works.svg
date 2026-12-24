@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="380" viewBox="0 0 1280 380" font-family="'Segoe UI', ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif">
+<rect width="1280" height="380" rx="14" fill="#16171d"/>
+
+<text x="40" y="52" font-size="24" font-weight="600" fill="#ffffff">How it works</text>
+<text x="40" y="78" font-size="15" fill="#c5c5c5">Your computer draws every window. The server only answers small questions over one SSH connection.</text>
+
+<rect x="40" y="90" width="330" height="200" rx="12" fill="#202020" stroke="#3a3a3a"/>
+<image x="64" y="114" width="48" height="48" href="data:image/png;base64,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" />
+<text x="128" y="136" font-size="20" font-weight="600" fill="#ffffff">Fenestra</text>
+<text x="128" y="160" font-size="14" fill="#c5c5c5">on your Mac, PC or Linux</text>
+<g font-size="13" fill="#c5c5c5">
+  <text x="64" y="206">• Windows, taskbar, Start, menus</text>
+  <text x="64" y="230">• Terminal screen and graphs</text>
+  <text x="64" y="254">• All drawing: GPU, 60+ fps</text>
+</g>
+
+<rect x="910" y="90" width="330" height="200" rx="12" fill="#202020" stroke="#3a3a3a"/>
+<image x="934" y="114" width="48" height="48" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAABmJLR0QA/wD/AP+gvaeTAAADVklEQVR4nO3bT0jTUQAH8O/7uZo5lemUsi5B0CGNBCED/6xDRFJ0q6CCIII6tKhLEN06dJEOZR09R4WXYFgXtUNRRH/sooToJDLmMp2gOd3e69DB0rb13n7jqb/vBwbC/O73tscbv/fYFyAiIiIiIiIiIiIiKjphGuyIRPxVMnRRKJxWQAOgAm4ObO0TSQDvlSMfPLx/q8f4VUxCJy7d3OGDEwWwz/TCG4kQ6tG0L3mut6srpZv16QY6IhG/k0JUQvLDX3aqUlamAZzVDWqvgJMXblxRwF3dnCcocexJ9+2oTkR7BUglz+hmvENdBlDkCZCZPboZDzmgGzCYAFmum/GQoG5AewKUlLoRysFkBRRjHJ7FCbCseF9BW33Azk2//44tAfG07qU8weQ2NPc/CEAcrYBoCSzvMhSgXs5DRWcBZTDKDcz1ryCncQtE64pjIQGI1jLI8RTU4M+c+VBNDcLtYQSrqiGE8VFVgRQSie940d+H5GyyqFdydANKypwP1PuzZkVDad58e1s7qqpDFj98ABCora1FWzicd7yr3r8mk41YzudL/Dk+OH/+fKC8QndIRRMMBvOOt1DaK0BKmfvxbTF7dmIxb37w44eC3pCbhoeH8r/fFQ9drt8FLQ3MwLe/Agj8PbdqLoOlgZm8+Xdv3yAxGce2uu1wLH0NSaWQmIwjNjYKpYp71+D+PmBqEXOdX+A/HkLJ7lIAQObzAlJPp6B+ZF8df4qNjSI2Nqo7tHXJ/dtQAEgsYL77q8l4PIdnQZbxKMIyrgDLTFZA2iTnEdqbBpMJGAewSzfnERO6AZOdcI8AruvmvEH06Sa0J0CUiE6ZzpwHUKOb3eAyjoM7uiGjrWZj65GDSiIKoMwkvwEpBVz99OrZPd2g8V5/b/PhJkegW/HXcRMC4trg6+ePTcKFHraI+uZDLQKiSSlVV+BrrTdxKDWUmt7cPzLSq/2TRCIiIiIii9gRM8aO2JrBjph97IitCeyI2caOmG3siFnGjth6w98FWcYJsIwdMcvYEbOMHbF/YkeMHbFs2BFzFztiObAjxo7YauyIuYsdMct4FmQZjyIs4wqwjB0xd7EjZhk7YnaxI2YTO2IWsSNmETtilrAjRkRERERERERERERE/+UXaLwnsCf5tjUAAAAASUVORK5CYII=" />
+<text x="998" y="136" font-size="20" font-weight="600" fill="#ffffff">Your Ubuntu server</text>
+<text x="998" y="160" font-size="14" fill="#c5c5c5">nothing installed on it</text>
+<g font-size="13" fill="#c5c5c5">
+  <text x="934" y="206">• Runs the commands it's asked</text>
+  <text x="934" y="230">• Sends files over SFTP</text>
+  <text x="934" y="254">• Hosts the shell for Terminal</text>
+</g>
+<line x1="380" y1="175" x2="900" y2="175" stroke="#3a3a3a" stroke-width="2" stroke-dasharray="6 6"><animate attributeName="stroke-dashoffset" values="12;0" dur="0.6s" repeatCount="indefinite"/></line>
+<line x1="380" y1="225" x2="900" y2="225" stroke="#3a3a3a" stroke-width="2" stroke-dasharray="6 6"><animate attributeName="stroke-dashoffset" values="0;12" dur="0.6s" repeatCount="indefinite"/></line>
+<rect x="540" y="300" width="200" height="34" rx="17" fill="#2b2b2b" stroke="#3a3a3a"/>
+<text x="640" y="322" font-size="13" fill="#ffffff" text-anchor="middle">SSH, encrypted end to end</text>
+
+<g opacity="0">
+  <rect x="-60" y="-14" width="120" height="28" rx="14" fill="#60cdff"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">list /var/log</text>
+  <animateMotion path="M430 175 L850 175" dur="1s" begin="0.0s;6.0s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1s" begin="0.0s;6.0s"/>
+</g>
+<g opacity="0">
+  <rect x="-66" y="-14" width="132" height="28" rx="14" fill="#6ccb5f"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">12 files</text>
+  <animateMotion path="M850 225 L430 225" dur="1s" begin="1.0s;7.0s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1s" begin="1.0s;7.0s"/>
+</g>
+<g opacity="0">
+  <rect x="-60" y="-14" width="120" height="28" rx="14" fill="#60cdff"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">ps -eo …</text>
+  <animateMotion path="M430 175 L850 175" dur="1s" begin="2.0s;8.0s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1s" begin="2.0s;8.0s"/>
+</g>
+<g opacity="0">
+  <rect x="-66" y="-14" width="132" height="28" rx="14" fill="#6ccb5f"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">214 processes</text>
+  <animateMotion path="M850 225 L430 225" dur="1s" begin="3.0s;9.0s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1s" begin="3.0s;9.0s"/>
+</g>
+<g opacity="0">
+  <rect x="-60" y="-14" width="120" height="28" rx="14" fill="#60cdff"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">keys: ls⏎</text>
+  <animateMotion path="M430 175 L850 175" dur="1s" begin="4.0s;10.0s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1s" begin="4.0s;10.0s"/>
+</g>
+<g opacity="0">
+  <rect x="-66" y="-14" width="132" height="28" rx="14" fill="#6ccb5f"/><text x="0" y="5" font-size="12" font-weight="600" fill="#000" text-anchor="middle">terminal output</text>
+  <animateMotion path="M850 225 L430 225" dur="1s" begin="5.0s;11.0s" fill="freeze"/>
+  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.85;1" dur="1s" begin="5.0s;11.0s"/>
+</g>
+
+</svg>
