@@ -232,6 +232,8 @@ fn needs_password(stderr: &str) -> bool {
     let s = stderr.to_lowercase();
     s.contains("a password is required")
         || s.contains("interactive authentication is required")
+        || s.contains("authentication failed")
+        || s.contains("authentication required")
         || s.contains("a terminal is required")
         || s.contains("no password was provided")
         || s.contains("incorrect password")
@@ -244,13 +246,17 @@ mod sudo_tests {
 
     #[test]
     fn knows_when_sudo_wants_a_password() {
-        // Classic sudo, sudo 1.9.15+ and sudo-rs word it differently.
+        // Classic sudo and newer versions word it differently.
         assert!(needs_password("sudo: a password is required\n"));
         assert!(needs_password(
             "sudo: interactive authentication is required\n"
         ));
         assert!(needs_password(
             "sudo: a terminal is required to read the password"
+        ));
+        // sudo-rs, the default on newer Ubuntu, after a wrong password.
+        assert!(needs_password(
+            "sudo: Authentication failed, try again.\nsudo: Authentication required but not attempted"
         ));
         assert!(!needs_password("sudo: unknown user: nobody2"));
     }
