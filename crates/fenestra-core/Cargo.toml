@@ -1,0 +1,21 @@
+[package]
+name = "fenestra-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fenestra's engine: SSH sessions, files, processes, services and terminals for an Ubuntu server, with no UI code"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4"
+vt100 = "0.18"
+dirs = "6"
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
