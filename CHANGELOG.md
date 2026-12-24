@@ -7,6 +7,7 @@
 - Claude app redesigned: a chats list, a greeting, a large composer with the model picker, suggestions and a warmer look. Several chats at once.
 - Windows snapped or maximized while the assistant is open stay to its left.
 - File Explorer hides the Type, Date and Size columns as its window gets narrow, so names stay readable.
+- The Mac app asks for microphone access the first time you talk to the assistant.
 
 ## 0.2.0
 
