@@ -39,6 +39,14 @@ pub struct AppSettings {
     pub assistant_name: String,
     /// The folder the assistant works in (home when unset).
     pub assistant_dir: Option<String>,
+    /// The assistant's speaking voice.
+    pub voice: String,
+    /// Read the assistant's replies out loud.
+    pub speak_replies: bool,
+    /// Listen again after each reply, without pressing the mic.
+    pub hands_free: bool,
+    /// Whisper's language: "" lets it decide, or "hi", "en".
+    pub voice_language: String,
 }
 
 impl Default for AppSettings {
@@ -54,6 +62,10 @@ impl Default for AppSettings {
             claude_model: None,
             assistant_name: "Atlas".into(),
             assistant_dir: None,
+            voice: "onyx".into(),
+            speak_replies: true,
+            hands_free: false,
+            voice_language: String::new(),
         }
     }
 }

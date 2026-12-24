@@ -8,7 +8,6 @@ use gpui::{
     SharedString, StyledText,
 };
 
-use crate::theme::Theme;
 use crate::ui::glyph;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,24 +90,11 @@ pub struct Palette {
     pub code_bg: Rgba,
     pub success: Rgba,
     pub danger: Rgba,
+    /// Text size of messages.
+    pub size: f32,
 }
 
 impl Palette {
-    pub fn window(t: &Theme) -> Self {
-        Self {
-            text: t.text,
-            muted: t.text_muted,
-            accent: t.accent,
-            user_bg: t.accent,
-            user_text: t.on_accent,
-            card: t.card,
-            card_border: t.stroke,
-            code_bg: t.input,
-            success: t.success,
-            danger: t.danger,
-        }
-    }
-
     pub fn hud() -> Self {
         Self {
             text: gpui::rgb(0xe6fbff),
@@ -121,6 +107,40 @@ impl Palette {
             code_bg: gpui::rgba(0x02080ccc),
             success: gpui::rgb(0x5ef0a8),
             danger: gpui::rgb(0xff7a8a),
+            size: 14.,
+        }
+    }
+
+    /// The Claude app's warm, quiet colours.
+    pub fn claude(dark: bool) -> Self {
+        if dark {
+            Self {
+                text: gpui::rgb(0xf5f4ee),
+                muted: gpui::rgb(0xa6a39a),
+                accent: gpui::rgb(0xd97757),
+                user_bg: gpui::rgb(0x141413),
+                user_text: gpui::rgb(0xf5f4ee),
+                card: gpui::rgb(0x30302e),
+                card_border: gpui::rgb(0x3e3e3a),
+                code_bg: gpui::rgb(0x1f1e1d),
+                success: gpui::rgb(0x7ccf8c),
+                danger: gpui::rgb(0xf08c7c),
+                size: 15.,
+            }
+        } else {
+            Self {
+                text: gpui::rgb(0x29261b),
+                muted: gpui::rgb(0x73726c),
+                accent: gpui::rgb(0xc6613f),
+                user_bg: gpui::rgb(0xf0eee6),
+                user_text: gpui::rgb(0x29261b),
+                card: gpui::rgb(0xffffff),
+                card_border: gpui::rgb(0xe3e1d7),
+                code_bg: gpui::rgb(0xf5f4ed),
+                success: gpui::rgb(0x2f7d47),
+                danger: gpui::rgb(0xb3382c),
+                size: 15.,
+            }
         }
     }
 }
@@ -292,11 +312,13 @@ pub fn transcript<V: 'static>(
                         .rounded(px(14.))
                         .bg(p.user_bg)
                         .text_color(p.user_text)
-                        .text_size(px(14.))
+                        .text_size(px(p.size))
+                        .line_height(px(p.size * 1.5))
                         .child(t.clone()),
                 ),
                 ChatItem::Reply(t) => div()
-                    .text_size(px(14.))
+                    .text_size(px(p.size))
+                    .line_height(px(p.size * 1.55))
                     .text_color(p.text)
                     .child(markdown(t, p, mono)),
                 ChatItem::Tool {

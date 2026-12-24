@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Voice: talk to the assistant with the mic or Ctrl+Shift+Space. OpenAI's Whisper writes down what you say (Hindi, English or detected) and replies are read out in a voice you pick. Answer approvals by voice. Hands-free mode listens again after each reply. Your OpenAI key stays in the system's secret store; audio is never saved or sent to the server.
+- Assistant: with an Anthropic key it runs the whole desktop (opens apps and folders, snaps and arranges windows, changes the theme, accent and wallpaper, opens Settings pages) and works on the server with the same tools as the Claude app. It notices how you sound and adjusts its tone, and hands big jobs to Claude Code. Without a key it still talks to Claude Code directly.
+- Claude app redesigned: a chats list, a greeting, a large composer with the model picker, suggestions and a warmer look. Several chats at once.
+- Windows snapped or maximized while the assistant is open stay to its left.
+- File Explorer hides the Type, Date and Size columns as its window gets narrow, so names stay readable.
+
 ## 0.2.0
 
 - Claude app: chat with Claude about your server with your own API key, kept in the system's secret store. It reads files, logs and health on its own, and runs commands, writes files and changes services only after you Allow. Opus 5.6, Sonnet 5.6 or Haiku 5.5.

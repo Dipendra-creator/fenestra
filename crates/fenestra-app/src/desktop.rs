@@ -40,6 +40,7 @@ actions!(
         ToggleFullscreen,
         OpenExplorer,
         ToggleAssistant,
+        TalkToAssistant,
         SwitchNext,
         SwitchPrev
     ]
@@ -48,6 +49,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-space", ToggleAssistant, Some("Desktop")),
+        KeyBinding::new("ctrl-shift-space", TalkToAssistant, Some("Desktop")),
         KeyBinding::new("alt-tab", SwitchNext, Some("Desktop")),
         KeyBinding::new("alt-shift-tab", SwitchPrev, Some("Desktop")),
         KeyBinding::new("ctrl-alt-tab", SwitchNext, Some("Desktop")),
@@ -118,7 +120,7 @@ impl AppKind {
             AppKind::Photos => (920., 640.),
             AppKind::Properties => (400., 520.),
             AppKind::Store => (1120., 740.),
-            AppKind::Claude => (920., 720.),
+            AppKind::Claude => (1100., 760.),
         };
         size(px(w), px(h))
     }
@@ -222,6 +224,24 @@ impl AppCtx {
         let d = self.desktop.clone();
         window.defer(cx, move |window, cx| {
             let _ = d.update(cx, |d, cx| d.open(launch, window, cx));
+        });
+    }
+
+    /// Carries out something the assistant asked the desktop to do, and
+    /// sends back a line saying what happened.
+    pub fn desktop_command(
+        &self,
+        command: fenestra_core::ai::DesktopCommand,
+        reply: fenestra_core::ai::oneshot::Sender<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let d = self.desktop.clone();
+        window.defer(cx, move |window, cx| {
+            let out = d
+                .update(cx, |d, cx| d.run_command(command, window, cx))
+                .unwrap_or_else(|_| "The desktop is closed.".into());
+            let _ = reply.send(out);
         });
     }
 
@@ -694,10 +714,20 @@ impl Desktop {
         .detach();
     }
 
+    /// Where windows go: the screen above the taskbar, left of the
+    /// assistant's panel when it is open.
     fn area(&self) -> Bounds<Pixels> {
+        let panel = if self.assistant_open {
+            px(crate::assistant::WIDTH)
+        } else {
+            px(0.)
+        };
         Bounds::new(
             point(px(0.), px(0.)),
-            size(self.viewport.width, self.viewport.height - px(TASKBAR)),
+            size(
+                self.viewport.width - panel,
+                self.viewport.height - px(TASKBAR),
+            ),
         )
     }
 
@@ -1453,6 +1483,205 @@ impl Desktop {
 
     // ----- the assistant -----
 
+    /// Opens the assistant if needed and starts or stops listening.
+    pub fn talk_to_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.assistant_open {
+            self.toggle_assistant(window, cx);
+        }
+        if let Some(a) = self.assistant.clone() {
+            a.update(cx, |a, cx| a.toggle_listen(cx));
+        }
+    }
+
+    /// Finds a window by part of its title, or the active one.
+    fn find_window(&self, part: &str) -> Option<usize> {
+        let part = part.trim().to_lowercase();
+        if part.is_empty() || part == "active" || part == "this" {
+            return self.active_id();
+        }
+        self.windows
+            .iter()
+            .rev()
+            .find(|w| {
+                w.title.to_lowercase().contains(&part)
+                    || w.kind.name().to_lowercase().contains(&part)
+            })
+            .map(|w| w.id)
+    }
+
+    pub fn run_command(
+        &mut self,
+        command: fenestra_core::ai::DesktopCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        use fenestra_core::ai::DesktopCommand as C;
+        match command {
+            C::OpenApp { app, path } => {
+                let launch = match app.as_str() {
+                    "explorer" => Launch::Explorer(path),
+                    "notepad" => Launch::Notepad(path),
+                    "terminal" => Launch::Terminal {
+                        dir: path,
+                        command: None,
+                    },
+                    "taskmanager" => Launch::TaskManager(None),
+                    "settings" => Launch::Settings(None),
+                    "store" => Launch::Store,
+                    "claude" => Launch::Claude,
+                    other => return format!("There's no app called {other}."),
+                };
+                let name = launch.kind().name();
+                self.open(launch, window, cx);
+                format!("Opened {name}.")
+            }
+            C::ListWindows => {
+                if self.windows.is_empty() {
+                    return "No windows are open.".into();
+                }
+                let active = self.active_id();
+                self.windows
+                    .iter()
+                    .rev()
+                    .map(|w| {
+                        let mut line = format!("{} ({})", w.title, w.kind.name());
+                        if Some(w.id) == active {
+                            line.push_str(", active");
+                        }
+                        if w.minimized {
+                            line.push_str(", minimized");
+                        }
+                        if w.maximized {
+                            line.push_str(", maximized");
+                        }
+                        line
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            C::Window {
+                action,
+                window: part,
+            } => {
+                let Some(id) = self.find_window(&part) else {
+                    return if part.is_empty() {
+                        "No window is open.".into()
+                    } else {
+                        format!("No open window matches \"{part}\".")
+                    };
+                };
+                let title = self
+                    .windows
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.title.to_string())
+                    .unwrap_or_default();
+                let area = self.area();
+                let (hw, hh) = (area.size.width / 2., area.size.height / 2.);
+                let zone = |x: Pixels, y: Pixels, w: Pixels, h: Pixels| {
+                    Bounds::new(point(x, y), size(w, h))
+                };
+                match action.as_str() {
+                    "close" => self.close(id, cx),
+                    "focus" | "restore" => {
+                        if action == "restore" {
+                            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                                if w.maximized {
+                                    w.maximized = false;
+                                    if let Some(r) = w.restore.take() {
+                                        w.bounds = r;
+                                    }
+                                }
+                            }
+                        }
+                        self.activate(id, window, cx)
+                    }
+                    "minimize" => self.minimize(id, window, cx),
+                    "maximize" => {
+                        self.activate(id, window, cx);
+                        if !self.windows.iter().any(|w| w.id == id && w.maximized) {
+                            self.toggle_maximize(id, cx);
+                        }
+                    }
+                    "snap_left" => self.snap_to(id, zone(px(0.), px(0.), hw, area.size.height), cx),
+                    "snap_right" => self.snap_to(id, zone(hw, px(0.), hw, area.size.height), cx),
+                    "snap_top_left" => self.snap_to(id, zone(px(0.), px(0.), hw, hh), cx),
+                    "snap_top_right" => self.snap_to(id, zone(hw, px(0.), hw, hh), cx),
+                    "snap_bottom_left" => self.snap_to(id, zone(px(0.), hh, hw, hh), cx),
+                    "snap_bottom_right" => self.snap_to(id, zone(hw, hh, hw, hh), cx),
+                    other => return format!("Unknown window action {other}."),
+                }
+                if action.starts_with("snap") {
+                    self.activate(id, window, cx);
+                }
+                format!("{} {title}.", action.replace('_', " "))
+            }
+            C::ShowDesktop => {
+                for w in &mut self.windows {
+                    w.minimized = true;
+                }
+                self.focus.focus(window);
+                cx.notify();
+                "Showing the desktop.".into()
+            }
+            C::Appearance {
+                dark,
+                accent,
+                wallpaper,
+                transparency,
+            } => {
+                let accent_i = accent.as_deref().and_then(|a| {
+                    crate::theme::ACCENTS
+                        .iter()
+                        .position(|(n, _, _)| n.eq_ignore_ascii_case(a))
+                });
+                let wall =
+                    wallpaper.filter(|w| crate::theme::WALLPAPERS.iter().any(|(id, _)| id == w));
+                crate::app::update_settings(cx, |s| {
+                    if let Some(d) = dark {
+                        s.dark = d;
+                    }
+                    if let Some(i) = accent_i {
+                        s.accent = i;
+                    }
+                    if let Some(w) = wall.clone() {
+                        s.wallpaper = w;
+                    }
+                    if let Some(t) = transparency {
+                        s.transparency = t;
+                    }
+                });
+                cx.notify();
+                "Changed the look.".into()
+            }
+            C::OpenPanel { panel } => {
+                let f = match panel.as_str() {
+                    "start" => Flyout::Start,
+                    "quick_settings" => Flyout::Quick,
+                    _ => Flyout::Calendar,
+                };
+                self.flyout = Flyout::None;
+                self.toggle_flyout(f, window, cx);
+                format!("Opened {}.", panel.replace('_', " "))
+            }
+            C::Notify { title, body } => {
+                self.toast(ToastKind::Info, title.into(), body.into(), cx);
+                "Shown.".into()
+            }
+            C::RunInTerminal { command } => {
+                self.open(
+                    Launch::Terminal {
+                        dir: None,
+                        command: Some(command),
+                    },
+                    window,
+                    cx,
+                );
+                "Started it in a new Terminal window.".into()
+            }
+        }
+    }
+
     pub fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flyout = Flyout::None;
         self.menu = None;
@@ -1653,6 +1882,9 @@ impl Render for Desktop {
                 .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
                 .on_action(
                     cx.listener(|this, _: &ToggleAssistant, w, cx| this.toggle_assistant(w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &TalkToAssistant, w, cx| this.talk_to_assistant(w, cx)),
                 )
                 .on_action(cx.listener(|this, _: &SwitchNext, _, cx| this.switch(1, cx)))
                 .on_action(cx.listener(|this, _: &SwitchPrev, _, cx| this.switch(-1, cx)))

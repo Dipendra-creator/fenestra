@@ -15,7 +15,8 @@ code, so more than one front end can use it.
 | `paths`, `quote` | POSIX path helpers, the list of folders that may never be deleted, and shell quoting. |
 | `archive` | Archive formats, the commands that list, extract and create them with the server's own tools, parsers for their listings, and the folder tree inside an archive. |
 | `extras` | The Recycle Bin (freedesktop Trash), archive actions on a `Server`, and the Store's apt queries. |
-| `ai` | The Claude app's agent: the Messages API through the official `anthropic` crate, eleven tools that run over SSH, and an approval step for anything that changes the server. |
+| `ai` | The agent behind the Claude app and the assistant: the Messages API through the official `anthropic` crate, eleven tools that run over SSH, an approval step for anything that changes the server, and, for the assistant, desktop tools, a mood note and a hand-off to Claude Code. |
+| `voice` | OpenAI speech: Whisper transcription and spoken replies (`gpt-4o-mini-tts`), a tone that follows the person's mood, and text cleanup for speech. |
 | `claude_code` | Finds or installs Claude Code on the server and drives `claude -p` in stream-JSON mode over an SSH channel, answering its permission requests. |
 | `Engine` | A small Tokio runtime. A front end hands it a future and awaits the answer on its own executor. |
 
@@ -38,9 +39,21 @@ only.
 - The Claude app's `Agent` keeps the conversation and calls the Messages API with adaptive thinking and server-side
   fallbacks. Read-only tools run at once; `run_command`, `write_file` and `service_action` send an `Approve` event
   and wait on a oneshot channel for the person's answer.
-- The assistant starts `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`
+- The assistant uses the same `Agent` with `Persona::Assistant`. Its extra tools send `Desktop` events (open apps,
+  move and snap windows, change appearance, open Settings pages, notify, run in Terminal) that the desktop carries out
+  and answers. `sense_mood` sends a `Mood` event that the panel shows and that sets the voice's tone.
+  `ask_claude_code` runs a Claude Code session (below) and turns its steps and permission requests into the same
+  tool rows and Allow cards.
+- Without an Anthropic key, the assistant talks to Claude Code directly. It starts `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`
   on the server. Each `can_use_tool` control request becomes a card with Allow and Don't allow, and the answer goes
   back as a control response. An API key, when used, is sent as the first line of stdin, never on the command line.
+
+### Voice
+
+`fenestra-app`'s `audio` module records the default microphone with `cpal`, mixes it to mono at about 16 kHz, and
+stops when the person pauses. The samples become a WAV in memory and go to OpenAI's transcription endpoint with the
+key from the secret store. Replies and approval questions go to the speech endpoint and play through `rodio`. Audio
+is never written to disk and never sent to the server.
 
 ### Commands
 

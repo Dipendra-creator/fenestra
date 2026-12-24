@@ -21,6 +21,8 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
 thiserror = "2"
+cpal = "0.15"
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

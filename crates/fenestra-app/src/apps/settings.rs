@@ -82,6 +82,8 @@ pub struct SettingsApp {
     app_search: Entity<TextInput>,
     ai_name: Entity<TextInput>,
     ai_dir: Entity<TextInput>,
+    openai_key: Entity<TextInput>,
+    openai_note: Option<String>,
     focus: FocusHandle,
     _subs: Vec<gpui::Subscription>,
 }
@@ -113,7 +115,13 @@ impl SettingsApp {
             i.set_text(dir_now, cx);
             i
         });
+        let openai_key = cx.new(|cx| TextInput::new(cx).placeholder("sk-…").password());
         let subs = vec![
+            cx.subscribe(&openai_key, |this: &mut Self, _, ev, cx| {
+                if let InputEvent::Submit = ev {
+                    this.save_openai_key(cx);
+                }
+            }),
             cx.subscribe(&ai_name, |_, input, ev, cx| {
                 if let InputEvent::Changed | InputEvent::Submit = ev {
                     let n: String = input.read(cx).text().trim().chars().take(24).collect();
@@ -157,6 +165,8 @@ impl SettingsApp {
             app_search,
             ai_name,
             ai_dir,
+            openai_key,
+            openai_note: None,
             focus: cx.focus_handle(),
             _subs: subs,
         };
@@ -350,6 +360,23 @@ impl Focusable for SettingsApp {
 }
 
 impl SettingsApp {
+    fn save_openai_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.openai_key.read(cx).text().trim().to_string();
+        if !key.starts_with("sk-") || key.len() < 20 {
+            self.openai_note =
+                Some("That doesn't look like an OpenAI API key. It starts with sk-.".into());
+            cx.notify();
+            return;
+        }
+        let saved = crate::secrets::set(crate::secrets::Key::OpenAi, &key, true);
+        self.openai_note = (!saved).then(|| {
+            "This computer's secret store couldn't keep the key, so it's kept only until Fenestra closes."
+                .to_string()
+        });
+        self.openai_key.update(cx, |i, cx| i.set_text("", cx));
+        cx.notify();
+    }
+
     fn ai(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = crate::secrets::api_key();
         let field = |title: &'static str,
@@ -386,6 +413,8 @@ impl SettingsApp {
                 window,
                 cx,
             ))
+            .child(div().pt(px(16.)).child(ui::section_title("Voice", t)))
+            .child(self.voice_settings(t, window, cx))
             .child(div().pt(px(16.)).child(ui::section_title("Claude app", t)))
             .child(
                 row(
@@ -412,6 +441,114 @@ impl SettingsApp {
                     }))
                 }),
             )
+    }
+}
+
+impl SettingsApp {
+    fn voice_settings(
+        &self,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::secrets::{self, Key};
+        let s = cx.global::<AppSettings>().clone();
+        let key = secrets::get(Key::OpenAi);
+        let lang = match s.voice_language.as_str() {
+            "hi" => "Hindi",
+            "en" => "English",
+            _ => "Detect",
+        };
+        let voice = if s.voice.is_empty() {
+            fenestra_core::voice::DEFAULT_VOICE.to_string()
+        } else {
+            s.voice.clone()
+        };
+        let switch_row =
+            |id: &'static str,
+             title: &'static str,
+             sub: &'static str,
+             on: bool,
+             f: fn(&mut AppSettings)| {
+                row(t, "dot", title, sub).child(
+                    div().id(id).cursor_pointer().child(toggle(on, t)).on_click(
+                        cx.listener(move |_, _, _, cx| crate::app::update_settings(cx, f)),
+                    ),
+                )
+            };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(match &key {
+                Some(k) => row(
+                    t,
+                    "mic",
+                    format!("OpenAI key {} for Whisper and the voice", secrets::masked(k)),
+                    "What you say goes from this computer to OpenAI to be written down, and replies come back as speech. Nothing is saved, and none of it goes to your server.",
+                )
+                .child(button("openai-forget", "Forget key", t).on_click(cx.listener(|_, _, _, cx| {
+                    crate::secrets::forget(crate::secrets::Key::OpenAi);
+                    cx.notify();
+                })))
+                .into_any_element(),
+                None => card(t)
+                    .px(px(16.))
+                    .py(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_size(px(14.)).child("OpenAI API key, to talk to the assistant"))
+                    .child(div().text_size(px(12.)).text_color(t.text_muted).child(
+                        "Whisper writes down what you say, and OpenAI's voice reads replies out loud. The key is kept in this computer's secret store and sent only to OpenAI. Audio is never saved and never sent to your server.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(div().w(px(360.)).child(ui::text_box(&self.openai_key, window, cx)))
+                            .child(button("openai-save", "Save", t).on_click(cx.listener(|this, _, _, cx| this.save_openai_key(cx)))),
+                    )
+                    .when_some(self.openai_note.clone(), |d, n| {
+                        d.child(div().text_size(px(12.)).text_color(t.warning).child(n))
+                    })
+                    .into_any_element(),
+            })
+            .child(switch_row("voice-speak", "Speak replies", "Read the assistant's answers out loud.", s.speak_replies, |s| s.speak_replies = !s.speak_replies))
+            .child(switch_row("voice-hands", "Hands-free", "After each reply, listen again without pressing the mic.", s.hands_free, |s| s.hands_free = !s.hands_free))
+            .child(
+                row(t, "person", "Voice", "How the assistant sounds. It adjusts its tone to how you seem to feel.").child(
+                    button("voice-pick", SharedString::from(capitalize(&voice)), t).on_click(cx.listener(|_, _, _, cx| {
+                        crate::app::update_settings(cx, |s| {
+                            let all = fenestra_core::voice::VOICES;
+                            let i = all.iter().position(|v| *v == s.voice).unwrap_or(0);
+                            s.voice = all[(i + 1) % all.len()].to_string();
+                        })
+                    })),
+                ),
+            )
+            .child(
+                row(t, "globe", "Language you speak", "Whisper can detect it, or you can pick one for better accuracy.").child(
+                    button("voice-lang", lang, t).on_click(cx.listener(|_, _, _, cx| {
+                        crate::app::update_settings(cx, |s| {
+                            s.voice_language = match s.voice_language.as_str() {
+                                "" => "hi".into(),
+                                "hi" => "en".into(),
+                                _ => String::new(),
+                            }
+                        })
+                    })),
+                ),
+            )
+            .child(row(t, "info", "Shortcuts", "Ctrl+Space opens the assistant. Ctrl+Shift+Space opens it and starts listening.").into_any_element())
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
 }
 

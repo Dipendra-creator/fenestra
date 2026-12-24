@@ -111,6 +111,9 @@ enum SortBy {
 }
 
 pub struct Explorer {
+    /// How wide the file list was last drawn, so narrow windows can drop
+    /// columns the way Windows does.
+    list_width: std::rc::Rc<std::cell::Cell<f32>>,
     ctx: AppCtx,
     path: String,
     back: Vec<String>,
@@ -165,6 +168,7 @@ impl Explorer {
             loading: false,
             error: None,
             selected: HashSet::new(),
+            list_width: Default::default(),
             anchor: None,
             search,
             address: None,
@@ -2249,29 +2253,39 @@ impl Render for Explorer {
                     };
                     d
                 };
+                let lw = self.list_width.get();
+                let show_date = lw == 0. || lw >= 470.;
+                let show_type = lw == 0. || lw >= 640.;
+                let show_size = lw == 0. || lw >= 330.;
                 let head = div()
                     .flex()
                     .px(px(8.))
                     .border_b_1()
                     .border_color(t.stroke)
                     .child(header("h-name", "Name", SortBy::Name, None))
-                    .child(header(
-                        "h-mod",
-                        if in_bin {
-                            "Date deleted"
-                        } else {
-                            "Date modified"
-                        },
-                        SortBy::Modified,
-                        Some(170.),
-                    ))
-                    .child(header(
-                        "h-type",
-                        if in_bin { "Original location" } else { "Type" },
-                        SortBy::Type,
-                        Some(if in_bin { 220. } else { 150. }),
-                    ))
-                    .child(header("h-size", "Size", SortBy::Size, Some(100.)));
+                    .when(show_date, |d| {
+                        d.child(header(
+                            "h-mod",
+                            if in_bin {
+                                "Date deleted"
+                            } else {
+                                "Date modified"
+                            },
+                            SortBy::Modified,
+                            Some(170.),
+                        ))
+                    })
+                    .when(show_type, |d| {
+                        d.child(header(
+                            "h-type",
+                            if in_bin { "Original location" } else { "Type" },
+                            SortBy::Type,
+                            Some(if in_bin { 220. } else { 150. }),
+                        ))
+                    })
+                    .when(show_size, |d| {
+                        d.child(header("h-size", "Size", SortBy::Size, Some(100.)))
+                    });
                 let list = div()
                     .id("rows")
                     .flex_1()
@@ -2321,40 +2335,49 @@ impl Render for Explorer {
                                     ))
                                     .child(name),
                             )
-                            .child(
-                                div()
-                                    .w(px(170.))
-                                    .px(px(8.))
-                                    .text_color(t.text_muted)
-                                    .child(format_time(e.modified)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(if in_bin { 220. } else { 150. }))
-                                    .px(px(8.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(t.text_muted)
-                                    .child(if in_bin {
-                                        originals.get(&e.path).cloned().unwrap_or_default()
-                                    } else {
-                                        paths::kind_label(&e.name, e.is_dir()).to_string()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .px(px(8.))
-                                    .flex()
-                                    .justify_end()
-                                    .text_color(t.text_muted)
-                                    .child(if e.is_dir() {
-                                        String::new()
-                                    } else {
-                                        size_kb(e.size)
-                                    }),
-                            )
+                            .when(show_date, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(170.))
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .text_color(t.text_muted)
+                                        .child(format_time(e.modified)),
+                                )
+                            })
+                            .when(show_type, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(if in_bin { 220. } else { 150. }))
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_color(t.text_muted)
+                                        .child(if in_bin {
+                                            originals.get(&e.path).cloned().unwrap_or_default()
+                                        } else {
+                                            paths::kind_label(&e.name, e.is_dir()).to_string()
+                                        }),
+                                )
+                            })
+                            .when(show_size, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(100.))
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(t.text_muted)
+                                        .child(if e.is_dir() {
+                                            String::new()
+                                        } else {
+                                            size_kb(e.size)
+                                        }),
+                                )
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
@@ -2371,13 +2394,29 @@ impl Render for Explorer {
                                 }),
                             )
                     }));
+                let cell = self.list_width.clone();
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
                     .child(head)
                     .child(list)
+                    .child(
+                        gpui::canvas(
+                            move |bounds, window, _| {
+                                let w = f32::from(bounds.size.width);
+                                if (cell.get() - w).abs() > 1. {
+                                    cell.set(w);
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .into_any_element()
             };
 

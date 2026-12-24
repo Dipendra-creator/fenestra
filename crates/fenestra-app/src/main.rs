@@ -5,6 +5,7 @@ mod app;
 mod apps;
 mod assets;
 mod assistant;
+mod audio;
 mod chat;
 mod desktop;
 mod monitor;

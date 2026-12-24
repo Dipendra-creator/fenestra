@@ -42,7 +42,7 @@ Fenestra turns that around:
 
 - **It feels like Windows 11.** A real desktop: windows you drag, resize, snap to the sides and maximize, a centered taskbar, Start with search, Quick Settings, a calendar, right-click menus and notifications. Icons and wallpapers are Fenestra's own.
 - **Your computer does the drawing.** Every pixel is rendered locally by [GPUI](https://gpui.rs), the GPU-accelerated UI framework behind the Zed editor, like [Ricochet](https://github.com/Dipendra-creator/ricochet), [Dockyard](https://github.com/Dipendra-creator/dockyard) and [RetroHub](https://github.com/Dipendra-creator/retrohub).
-- **Claude is built in.** Ask the Claude app about your server, or hand a job to the assistant, which runs Claude Code on the server. Nothing changes until you press Allow.
+- **Claude is built in.** Ask the Claude app about your server, or talk to the assistant: it arranges your desktop by voice, notices how you sound, and hands big jobs to Claude Code on the server. Nothing on the server changes until you press Allow.
 - **The server just answers.** File lists come over SFTP, Task Manager reads `ps` and `/proc`, Terminal is a normal SSH shell. No agent, no panel, no open ports beyond SSH.
 
 ## Install
@@ -142,33 +142,48 @@ Photos opens pictures that live on the server.
 ## Claude on your server
 
 <p align="center">
-  <img src="docs/media/ai.svg" alt="The Claude app talks to the Anthropic API from your computer and runs its tools over SSH after you allow them; the assistant runs Claude Code on the server and asks you before each step" width="100%">
+  <img src="docs/media/ai.svg" alt="The Claude app and the assistant talk to the Anthropic API from your computer and run their tools over SSH after you allow them; for big jobs the assistant hands work to Claude Code on the server, which asks you before each step" width="100%">
 </p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/media/claude.jpg" alt="The Claude app with suggestions like How is my server doing and Find big files in my home folder"></td>
-    <td width="50%"><img src="docs/media/assistant.jpg" alt="The assistant panel on the right of the desktop, asking to run df -h and then answering"></td>
+    <td width="50%"><img src="docs/media/claude.jpg" alt="The Claude app with a chats list, a conversation that checked the server and ran an allowed command, and the composer with the model picker"></td>
+    <td width="50%"><img src="docs/media/assistant.jpg" alt="The assistant panel on the right after being asked to set up a workspace: Terminal snapped left, a log open in Notepad on the right, and a note that the person sounds under pressure"></td>
   </tr>
 </table>
 
 ### The Claude app
-Chat with Claude about the server you're signed in to. It can list and read files, search them, check health,
-processes, services and logs, and open File Explorer, Terminal or Task Manager for you. Running a command, writing a
-file or starting and stopping a service shows you exactly what it wants to do, and waits for **Allow**.
+A chat app laid out like Claude's own: your chats on the left, a greeting and a large composer, suggestions to start
+from, and a model picker beside the send button. Ask about the server you're signed in to. Claude can list, read and
+search files, check health, processes, services and logs, and open File Explorer, Terminal or Task Manager for you.
+Running a command, writing a file or starting and stopping a service shows you exactly what it wants to do, and waits
+for **Allow**.
 
 - It uses your own Anthropic API key. Create one in the [Claude Console](https://platform.claude.com/), paste it once, and Fenestra keeps it in your computer's secret store (Keychain, Windows Credential Manager or Secret Service) or only in memory if you prefer.
-- The key goes from your computer to Anthropic and nowhere else. It is never sent to your server.
+- The Claude app sends the key from your computer to Anthropic only. It is never sent to your server by the Claude app.
 - Pick Claude Opus 5.6 (the default), Sonnet 5.6 or Haiku 5.5. Opus 5.6 needs an Anthropic organization with 30-day data retention; under zero data retention, pick Sonnet or Haiku.
 
 ### The assistant
-Press **Ctrl+Space** or the ring on the taskbar. A panel opens on the right and runs
-[Claude Code](https://code.claude.com/) on the server, in your home folder (change it in Settings), as your user.
-Tell it what you want done; it does the work on the server and asks you before each step that needs permission.
+Press **Ctrl+Space** or the ring on the taskbar, and a panel opens on the right. Talk to it or type. It's called
+**Atlas** until you give it another name in Settings > AI assistant.
 
-- If Claude Code isn't on the server, the panel offers to install it with Anthropic's installer, for your user only.
-- Sign in once with your Claude account (the panel opens Terminal for it), or let it use your API key from the Claude app. That key is handed to Claude Code in memory and never written to the server's disk.
-- It's called **Atlas** until you give it another name in Settings > AI assistant.
+- **It runs the desktop.** "Set up my workspace", "put the terminal on the left", "switch to light mode", "open the logs": it opens apps and folders, snaps, maximizes, minimizes and closes windows, changes the theme, accent and wallpaper, opens Settings pages and shows notifications. Windows it snaps stay to the left of the panel.
+- **It works on the server.** The same tools as the Claude app, each change waiting for your Allow. For bigger jobs it hands the work to [Claude Code](https://code.claude.com/) on the server and shows each step; anything Claude Code wants to change asks you first.
+- **It listens to how you sound.** From what you say, it notices if you seem stressed, tired, rushed or pleased, shows a small note at the top, keeps its answers calmer and shorter when you're under pressure, and speaks in a matching tone.
+- **Hindi or English.** It answers in the language you use, mixing them if you do.
+
+Without an Anthropic API key, the panel still works as a direct line to Claude Code on the server: sign in once with
+your Claude account (the panel opens Terminal for it), or let it use the key from the Claude app. That key is handed
+to Claude Code in memory and never written to the server's disk. If Claude Code isn't on the server, the panel
+offers to install it with Anthropic's installer, for your user only.
+
+### Voice
+Add an OpenAI API key in Settings > AI assistant, then press the mic or **Ctrl+Shift+Space** and talk.
+
+- OpenAI's Whisper writes down what you say. Language is detected, or set it to Hindi or English in Settings.
+- Recording stops by itself when you pause. Replies and approval questions are read out in a voice you pick (Onyx by default); answer "yes" or "no" (or "haan", "nahi") to an approval by voice.
+- **Hands-free** listens again after each reply, so you can keep talking.
+- The OpenAI key is kept in your computer's secret store and sent only to OpenAI. Audio is never saved and never sent to your server.
 
 ## Security
 
@@ -176,7 +191,8 @@ Tell it what you want done; it does the work on the server and asks you before e
 - **Secrets stay in memory.** Passwords and key passphrases are used for the one connect call and never written to disk. Saved servers keep only the address, port, user and key path.
 - **SSH keys first.** Key sign-in is the default; password sign-in is there for servers that need it.
 - **Admin tasks ask first.** Fenestra tries `sudo -n`; if sudo wants a password, an administrator prompt asks for it, checks it with `sudo -v`, and keeps it in memory only, never on disk. Root needs no prompt.
-- **Claude asks too.** Every command, file write and service change from the Claude app or the assistant waits for your Allow. Your API key lives in your computer's secret store or in memory.
+- **Claude asks too.** Every command, file write and service change from the Claude app or the assistant waits for your Allow. Your API keys live in your computer's secret store or in memory.
+- **Voice stays on your computer.** The microphone is only on while you talk; audio goes to OpenAI to be written down and is never saved or sent to your server.
 - **Careful deletes.** Fenestra refuses to delete `/`, `/etc`, `/usr` and the other folders the system needs, and every delete asks first.
 - **No shell tricks.** Paths are quoted before they reach a command, service names are checked, and files move over SFTP.
 
@@ -189,6 +205,7 @@ Tell it what you want done; it does the work on the server and asks you before e
 | Ctrl+Alt+T | New Terminal |
 | Ctrl+Alt+E | New File Explorer |
 | Ctrl+Space | Open or close the assistant |
+| Ctrl+Shift+Space | Talk to the assistant |
 | Alt+Page Down, Alt+Page Up | Switch windows (Alt+Tab and Ctrl+Alt+Tab too, where your computer doesn't keep them for itself) |
 | Alt+F4 | Close the active window |
 | F11 | Full screen |
@@ -204,7 +221,7 @@ You need Rust (stable) and, on Linux, the usual GPUI libraries:
 
 ```bash
 sudo apt-get install -y pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-  libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libdbus-1-dev
+  libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libasound2-dev
 cargo run --release -p fenestra-app
 ```
 

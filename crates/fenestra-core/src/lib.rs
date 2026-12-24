@@ -16,6 +16,7 @@ pub mod server;
 pub mod ssh;
 pub mod store;
 pub mod terminal;
+pub mod voice;
 
 use std::future::Future;
 
