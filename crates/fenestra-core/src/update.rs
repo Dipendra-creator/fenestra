@@ -667,7 +667,21 @@ mod tests {
                 // it does in the release (a script keeps it in attributes
                 // that a zip drops).
                 std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/fenestra")).unwrap();
-                std::fs::write(app.join("Contents/Info.plist"), format!("<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>")).unwrap();
+                std::fs::write(
+                    app.join("Contents/Info.plist"),
+                    format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>fenestra</string>
+<key>CFBundleIdentifier</key><string>dev.fenestra.test</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+</dict></plist>
+"#
+                    ),
+                )
+                .unwrap();
                 run(Command::new("codesign")
                     .args(["--force", "--deep", "--sign", "-"])
                     .arg(&app))
@@ -678,7 +692,7 @@ mod tests {
             let new = mk(&src, "2.0.0");
             archive = root.path().join("Fenestra-macos.zip");
             run(Command::new("ditto")
-                .args(["-c", "-k", "--keepParent"])
+                .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
                 .arg(&new)
                 .arg(&archive))
             .unwrap();
