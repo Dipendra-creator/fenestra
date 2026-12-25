@@ -663,11 +663,10 @@ mod tests {
             let mk = |base: &Path, version: &str| {
                 let app = base.join("Fenestra.app");
                 std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-                std::fs::write(
-                    app.join("Contents/MacOS/fenestra"),
-                    format!("#!/bin/sh\necho {version}\n"),
-                )
-                .unwrap();
+                // A real program, so the signature sits inside the file as
+                // it does in the release (a script keeps it in attributes
+                // that a zip drops).
+                std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/fenestra")).unwrap();
                 std::fs::write(app.join("Contents/Info.plist"), format!("<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>")).unwrap();
                 run(Command::new("codesign")
                     .args(["--force", "--deep", "--sign", "-"])
