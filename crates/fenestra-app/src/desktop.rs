@@ -67,6 +67,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-escape", ToggleStart, Some("Desktop")),
         KeyBinding::new("ctrl-shift-escape", OpenTaskManager, Some("Desktop")),
         KeyBinding::new("alt-f4", CloseActiveWindow, Some("Desktop")),
+        // On a Mac, Cmd+W closes the window in front inside Fenestra.
+        KeyBinding::new("cmd-w", CloseActiveWindow, Some("Desktop")),
         KeyBinding::new("ctrl-alt-t", OpenTerminal, Some("Desktop")),
         KeyBinding::new("ctrl-alt-e", OpenExplorer, Some("Desktop")),
         KeyBinding::new("f11", ToggleFullscreen, Some("Desktop")),
@@ -784,6 +786,7 @@ impl Desktop {
             cx.new(|cx| TextInput::new(cx).placeholder("Search for apps, folders and commands"));
         let subs = vec![
             cx.observe(&monitor, |_, _, cx| cx.notify()),
+            cx.observe(&crate::updater::model(cx), |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &start_search,
                 window,
@@ -3329,11 +3332,28 @@ impl Desktop {
         let m = self.monitor.read(cx);
         let cpu = m.rates.cpu;
         let online = m.error.is_none() && !self.server.session.is_closed();
+        let update_ready = crate::updater::model(cx).read(cx).available().is_some();
         let tray = div()
             .flex()
             .items_center()
             .gap(px(2.))
             .pr(px(4.))
+            .when(update_ready, |d| {
+                d.child(
+                    div()
+                        .id("tb-update")
+                        .h(px(40.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .hover(move |s| s.bg(hover))
+                        .child(glyph("update", 16., t.accent))
+                        .child(div().text_size(px(12.)).child("Update"))
+                        .on_click(|_, _, cx| crate::updater::open_window(cx)),
+                )
+            })
             .child(
                 div()
                     .id("tb-quick")

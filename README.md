@@ -61,6 +61,13 @@ time, right-click it and choose **Open**.
 
 Then sign in to your server with the same user and SSH key you use with `ssh`.
 
+**Updates.** From version 0.7.0, Fenestra tells you when a new version is out and installs it when you press
+**Update** (in the taskbar, on the sign-in screen, or in the Mac app menu under **Check for Updates…**). It downloads
+from this repository's releases only, checks the file's size and SHA-256 against the release's `SHA256SUMS`, and
+swaps it in so a failed update leaves your copy as it was. On a Mac, keep Fenestra.app in a folder you can write to,
+like Applications. Releases aren't signed with a key or notarized, so the check proves the file is the one GitHub
+serves for that release, not who built it. Set `FENESTRA_NO_UPDATE_CHECK=1` to turn the check off.
+
 <table>
   <tr>
     <td width="50%"><img src="docs/media/lock.jpg" alt="The lock screen with a large clock over the wallpaper"></td>
@@ -248,7 +255,8 @@ Add an OpenAI API key in Settings > AI assistant, then press the mic or **Ctrl+S
 | Ctrl+Space | Open or close the assistant |
 | Ctrl+Shift+Space | Talk to the assistant |
 | Alt+Page Down, Alt+Page Up | Switch windows (Alt+Tab and Ctrl+Alt+Tab too, where your computer doesn't keep them for itself) |
-| Alt+F4 | Close the active window |
+| Alt+F4 (Cmd+W on a Mac) | Close the active window |
+| Cmd+Q, Cmd+H, Cmd+M (Mac) | Quit Fenestra, hide it, minimize it |
 | Win+Left/Right/Up/Down (or Ctrl+Alt+arrows) | Snap left or right, maximize, restore or minimize |
 | Win+D (or Ctrl+Alt+D) | Show the desktop, and press again to bring the windows back |
 | Win+E, Win+I (or Ctrl+Alt+I) | File Explorer, Settings |

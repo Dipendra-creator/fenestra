@@ -17,6 +17,7 @@ pub mod ssh;
 pub mod store;
 pub mod stream;
 pub mod terminal;
+pub mod update;
 pub mod voice;
 pub mod webapps;
 pub mod wine;

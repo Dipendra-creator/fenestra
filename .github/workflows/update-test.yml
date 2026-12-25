@@ -1,0 +1,127 @@
+name: Update test
+
+# Builds an old-looking Fenestra (version 0.0.1) on each system, lets it
+# update itself from the newest GitHub release, and checks the result. On a
+# Mac it also checks quitting. Run it by hand after a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build version 0.0.1
+        run: |
+          perl -0pi -e 's/^version = "[^"]*"/version = "0.0.1"/m' Cargo.toml
+          grep -m1 '^version' Cargo.toml
+          cargo build --release --target aarch64-apple-darwin -p fenestra-app
+          bash scripts/package-macos.sh aarch64-apple-darwin 0.0.1 "$RUNNER_TEMP/old.zip"
+          mkdir -p "$RUNNER_TEMP/apps"
+          ditto -x -k "$RUNNER_TEMP/old.zip" "$RUNNER_TEMP/apps"
+      - name: Update itself from GitHub
+        run: |
+          APP="$RUNNER_TEMP/apps/Fenestra.app"
+          "$APP/Contents/MacOS/fenestra" --version
+          LATEST=$(curl -fsSL https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+          "$APP/Contents/MacOS/fenestra" --update-now
+          GOT=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString)
+          echo "now $GOT, latest $LATEST"
+          test "$GOT" = "$LATEST"
+          "$APP/Contents/MacOS/fenestra" --version | grep -q "$LATEST"
+          codesign --verify --deep "$APP"
+          ls -la "$RUNNER_TEMP/apps"
+      - name: A folder it can't write to leaves the app alone
+        run: |
+          mkdir -p "$RUNNER_TEMP/locked"
+          ditto -x -k "$RUNNER_TEMP/old.zip" "$RUNNER_TEMP/locked"
+          chmod a-w "$RUNNER_TEMP/locked"
+          if "$RUNNER_TEMP/locked/Fenestra.app/Contents/MacOS/fenestra" --update-now; then exit 1; fi
+          "$RUNNER_TEMP/locked/Fenestra.app/Contents/MacOS/fenestra" --version | grep -q 0.0.1
+          chmod u+w "$RUNNER_TEMP/locked"
+      - name: Quit through the app's Quit action
+        run: |
+          APP="$RUNNER_TEMP/apps/Fenestra.app"
+          "$APP/Contents/MacOS/fenestra" --quit-after 8 &
+          PID=$!
+          for i in $(seq 40); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          if kill -0 $PID 2>/dev/null; then echo "still running"; kill $PID; exit 1; fi
+          echo "quit after Quit action"
+      - name: Quit from the Dock (an Apple Event, like Quit in the Dock menu)
+        run: |
+          APP="$RUNNER_TEMP/apps/Fenestra.app"
+          open -n "$APP"
+          sleep 10
+          pgrep -f "Fenestra.app/Contents/MacOS/fenestra"
+          osascript -e 'tell application id "dev.fenestra.app" to quit'
+          for i in $(seq 20); do pgrep -f "Fenestra.app/Contents/MacOS/fenestra" >/dev/null || break; sleep 1; done
+          if pgrep -f "Fenestra.app/Contents/MacOS/fenestra"; then echo "still running"; exit 1; fi
+          echo "quit from Apple Event"
+      - name: Cmd+Q from the keyboard (needs accessibility access on the runner)
+        continue-on-error: true
+        run: |
+          APP="$RUNNER_TEMP/apps/Fenestra.app"
+          open -n "$APP"
+          sleep 10
+          osascript -e 'tell application id "dev.fenestra.app" to activate' -e 'delay 1' \
+            -e 'tell application "System Events" to keystroke "q" using command down'
+          for i in $(seq 15); do pgrep -f "Fenestra.app/Contents/MacOS/fenestra" >/dev/null || break; sleep 1; done
+          if pgrep -f "Fenestra.app/Contents/MacOS/fenestra"; then echo "still running"; pkill -f "Fenestra.app/Contents/MacOS/fenestra"; exit 1; fi
+          echo "quit with Cmd+Q"
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libasound2-dev
+      - name: Build version 0.0.1 and update it
+        run: |
+          perl -0pi -e 's/^version = "[^"]*"/version = "0.0.1"/m' Cargo.toml
+          cargo build --release -p fenestra-app
+          mkdir -p "$RUNNER_TEMP/app"
+          cp target/release/fenestra "$RUNNER_TEMP/app/"
+          "$RUNNER_TEMP/app/fenestra" --version
+          LATEST=$(curl -fsSL https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+          "$RUNNER_TEMP/app/fenestra" --update-now
+          "$RUNNER_TEMP/app/fenestra" --version | grep -q "$LATEST"
+          ls -la "$RUNNER_TEMP/app"
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build version 0.0.1 and update it
+        shell: bash
+        run: |
+          perl -0pi -e 's/^version = "[^"]*"/version = "0.0.1"/m' Cargo.toml
+          cargo build --release -p fenestra-app
+          mkdir -p "$RUNNER_TEMP/app"
+          cp target/release/fenestra.exe "$RUNNER_TEMP/app/"
+          "$RUNNER_TEMP/app/fenestra.exe" --version
+          LATEST=$(curl -fsSL https://api.github.com/repos/${{ github.repository }}/releases/latest | python -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+          "$RUNNER_TEMP/app/fenestra.exe" --update-now
+          "$RUNNER_TEMP/app/fenestra.exe" --version | grep -q "$LATEST"
+          ls -la "$RUNNER_TEMP/app"
+      - name: Quit through the app's Quit action
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP/app/fenestra.exe" -ArgumentList "--quit-after","8" -PassThru
+          if (-not $p.WaitForExit(40000)) { $p.Kill(); throw "still running" }
+          "quit after Quit action"

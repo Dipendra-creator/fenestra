@@ -17,6 +17,7 @@ vt100 = "0.18"
 dirs = "6"
 log = "0.4"
 anthropic = "0.5"
+sha2 = "0.10"
 reqwest = { version = "0.13", features = ["multipart", "json", "system-proxy"] }
 
 [dev-dependencies]

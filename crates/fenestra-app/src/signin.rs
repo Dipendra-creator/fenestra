@@ -52,6 +52,8 @@ pub struct SignIn {
 
 impl SignIn {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&crate::updater::model(cx), |_, _, cx| cx.notify())
+            .detach();
         let profiles = cx.global::<StoreGlobal>().0.profiles();
         let key_default = default_keys()
             .first()
@@ -495,6 +497,26 @@ impl Render for SignIn {
                 .bottom(px(24.))
                 .flex()
                 .gap(px(8.))
+                .when(
+                    crate::updater::model(cx).read(cx).available().is_some(),
+                    |d| {
+                        d.child(
+                            div()
+                                .id("signin-update")
+                                .h(px(40.))
+                                .px(px(12.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .rounded(px(4.))
+                                .hover(move |s| s.bg(hover))
+                                .text_color(white)
+                                .child(glyph("update", 18., white))
+                                .child("Update available")
+                                .on_click(|_, _, cx: &mut App| crate::updater::open_window(cx)),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .id("quit")

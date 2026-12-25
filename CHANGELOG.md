@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Updates inside the app: Fenestra checks GitHub for a newer version when it starts and twice a day. When there is one, an Update button appears in the taskbar and on the sign-in screen, and Check for Updates… is in the Mac app menu. Nothing downloads until you press Update. Fenestra then downloads the new version from GitHub, checks its size and SHA-256 checksum, puts it in place of the old one and opens again. If anything goes wrong, the old version stays as it was.
+- On a Mac, Cmd+Q now quits. Fenestra had no menu bar of its own, so the shortcut did nothing. There's now a Fenestra menu (Check for Updates…, Hide, Hide Others, Show All, Quit), an Edit menu and a Window menu (Minimize, Zoom), with Cmd+Q, Cmd+H, Cmd+Option+H and Cmd+M. They work even while Terminal, a web app or a Windows program has the keyboard. Cmd+W closes the window in front inside Fenestra.
+- Quitting asks first when Notepad has unsaved changes, and the update window says so too.
+- Releases now include SHA256SUMS and this changelog's notes.
+
 ## 0.6.0
 
 - Web apps: a new app that finds the sites and admin panels on your server by itself, from nginx's sites, Cloudflare Tunnel's routes, Docker's published ports and every port that answers like a web server. Admin panels are listed first.

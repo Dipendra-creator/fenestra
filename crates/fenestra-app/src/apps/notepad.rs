@@ -34,7 +34,24 @@ const BASE_SIZE: f32 = 14.;
 
 const MAX: u64 = 8 * 1024 * 1024;
 
+/// Notepad windows with unsaved changes, so quitting or updating can warn.
+static UNSAVED: std::sync::Mutex<Vec<gpui::EntityId>> = std::sync::Mutex::new(Vec::new());
+
+pub fn unsaved_count() -> usize {
+    UNSAVED.lock().map(|v| v.len()).unwrap_or(0)
+}
+
+fn mark_unsaved(id: gpui::EntityId, dirty: bool) {
+    if let Ok(mut v) = UNSAVED.lock() {
+        v.retain(|x| *x != id);
+        if dirty {
+            v.push(id);
+        }
+    }
+}
+
 pub struct Notepad {
+    id: gpui::EntityId,
     ctx: AppCtx,
     path: Option<String>,
     title: String,
@@ -83,6 +100,7 @@ impl Notepad {
             _ => "Untitled".into(),
         };
         let mut this = Self {
+            id: cx.entity_id(),
             ctx,
             path: path.clone(),
             title,
@@ -233,6 +251,7 @@ impl Notepad {
     }
 
     fn sync_title(&self, cx: &mut Context<Self>) {
+        mark_unsaved(self.id, self.dirty);
         let t = if self.dirty {
             format!("• {}", self.title)
         } else {
@@ -495,5 +514,11 @@ impl Render for Notepad {
                         .child("UTF-8"),
                 )
             })
+    }
+}
+
+impl Drop for Notepad {
+    fn drop(&mut self) {
+        mark_unsaved(self.id, false);
     }
 }
