@@ -92,6 +92,19 @@ pub struct Palette {
     pub danger: Rgba,
     /// Text size of messages.
     pub size: f32,
+    /// Font for Claude's replies, if not the app's own.
+    pub reply_font: Option<&'static str>,
+}
+
+/// A serif that reads like a book on each system.
+pub fn serif() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "New York"
+    } else if cfg!(target_os = "windows") {
+        "Georgia"
+    } else {
+        "DejaVu Serif"
+    }
 }
 
 impl Palette {
@@ -108,6 +121,7 @@ impl Palette {
             success: gpui::rgb(0x5ef0a8),
             danger: gpui::rgb(0xff7a8a),
             size: 14.,
+            reply_font: None,
         }
     }
 
@@ -125,7 +139,8 @@ impl Palette {
                 code_bg: gpui::rgb(0x1f1e1d),
                 success: gpui::rgb(0x7ccf8c),
                 danger: gpui::rgb(0xf08c7c),
-                size: 15.,
+                size: 16.,
+                reply_font: Some(serif()),
             }
         } else {
             Self {
@@ -139,7 +154,8 @@ impl Palette {
                 code_bg: gpui::rgb(0xf5f4ed),
                 success: gpui::rgb(0x2f7d47),
                 danger: gpui::rgb(0xb3382c),
-                size: 15.,
+                size: 16.,
+                reply_font: Some(serif()),
             }
         }
     }
@@ -318,8 +334,9 @@ pub fn transcript<V: 'static>(
                 ),
                 ChatItem::Reply(t) => div()
                     .text_size(px(p.size))
-                    .line_height(px(p.size * 1.55))
+                    .line_height(px(p.size * 1.6))
                     .text_color(p.text)
+                    .when_some(p.reply_font, |d, f| d.font_family(f))
                     .child(markdown(t, p, mono)),
                 ChatItem::Tool {
                     title,

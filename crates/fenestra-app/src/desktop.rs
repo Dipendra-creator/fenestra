@@ -3,7 +3,7 @@
 //! notifications. Everything is drawn here; the server only answers questions.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local};
 use fenestra_core::Server;
@@ -510,6 +510,99 @@ struct Win {
     restore: Option<Bounds<Pixels>>,
     minimized: bool,
     maximized: bool,
+    /// A move, open, close or minimize on its way.
+    anim: Option<Anim>,
+}
+
+/// What happens when a window's animation ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimEnd {
+    Nothing,
+    Close,
+    Minimize,
+}
+
+/// A window gliding from one place, size and opacity to another, like
+/// Windows 11 does when windows open, close, minimize, maximize and snap.
+#[derive(Clone, Copy)]
+struct Anim {
+    from: Bounds<Pixels>,
+    to: Bounds<Pixels>,
+    from_alpha: f32,
+    to_alpha: f32,
+    start: Instant,
+    dur: Duration,
+    end: AnimEnd,
+}
+
+impl Anim {
+    fn new(from: Bounds<Pixels>, to: Bounds<Pixels>, ms: u64) -> Anim {
+        Anim {
+            from,
+            to,
+            from_alpha: 1.,
+            to_alpha: 1.,
+            start: Instant::now(),
+            dur: Duration::from_millis(ms),
+            end: AnimEnd::Nothing,
+        }
+    }
+
+    fn fade(mut self, from: f32, to: f32) -> Anim {
+        self.from_alpha = from;
+        self.to_alpha = to;
+        self
+    }
+
+    fn then(mut self, end: AnimEnd) -> Anim {
+        self.end = end;
+        self
+    }
+
+    fn progress(&self) -> f32 {
+        (self.start.elapsed().as_secs_f32() / self.dur.as_secs_f32()).clamp(0., 1.)
+    }
+
+    fn done(&self) -> bool {
+        self.progress() >= 1.
+    }
+
+    /// Where the window is drawn now, and how opaque.
+    fn now(&self) -> (Bounds<Pixels>, f32) {
+        // Ease out, like Windows' decelerate curve.
+        let t = 1. - (1. - self.progress()).powi(3);
+        let l = |a: Pixels, b: Pixels| a + (b - a) * t;
+        let b = Bounds::new(
+            point(
+                l(self.from.origin.x, self.to.origin.x),
+                l(self.from.origin.y, self.to.origin.y),
+            ),
+            size(
+                l(self.from.size.width, self.to.size.width),
+                l(self.from.size.height, self.to.size.height),
+            ),
+        );
+        (b, self.from_alpha + (self.to_alpha - self.from_alpha) * t)
+    }
+}
+
+/// The rectangle between two corners, whichever way it was dragged.
+fn band_rect(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
+    let (x0, x1) = if a.x < b.x { (a.x, b.x) } else { (b.x, a.x) };
+    let (y0, y1) = if a.y < b.y { (a.y, b.y) } else { (b.y, a.y) };
+    Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+}
+
+/// `b` shrunk around its centre by `f` (0.95 is 95%).
+fn scaled(b: Bounds<Pixels>, f: f32) -> Bounds<Pixels> {
+    let sz = size(b.size.width * f, b.size.height * f);
+    Bounds::new(
+        point(
+            b.origin.x + (b.size.width - sz.width) / 2.,
+            b.origin.y + (b.size.height - sz.height) / 2.,
+        ),
+        sz,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -535,6 +628,11 @@ enum Drag {
         edge: Edge,
         start: Point<Pixels>,
         bounds: Bounds<Pixels>,
+    },
+    /// A selection rectangle drawn on the bare desktop.
+    Band {
+        start: Point<Pixels>,
+        end: Point<Pixels>,
     },
 }
 
@@ -562,6 +660,13 @@ pub struct Desktop {
     snap: Option<Bounds<Pixels>>,
     viewport: Size<Pixels>,
     flyout: Flyout,
+    /// Counts openings, so each opening of Start, a flyout or a menu
+    /// plays its animation again.
+    opened: usize,
+    /// Start shows "All apps" instead of Pinned.
+    start_all: bool,
+    /// Months forward (or back) from this one in the calendar flyout.
+    cal_offset: i32,
     start_search: Entity<TextInput>,
     menu: Option<Menu>,
     dialog: Option<Dialog>,
@@ -583,6 +688,10 @@ pub struct Desktop {
     assistant: Option<Entity<Assistant>>,
     assistant_open: bool,
     selected_icon: Option<usize>,
+    /// Icons caught by the selection rectangle.
+    band_icons: Vec<usize>,
+    /// Where each desktop icon was last drawn, for the selection rectangle.
+    icon_bounds: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     pub recent: Vec<String>,
     focus: FocusHandle,
     _subs: Vec<gpui::Subscription>,
@@ -614,6 +723,14 @@ impl Desktop {
                         if let Some(first) = this.start_results(&q).into_iter().next() {
                             this.flyout = Flyout::None;
                             this.open(first.1, window, cx);
+                        }
+                    }
+                    // Esc in Start's search box closes Start, as in Windows.
+                    InputEvent::Blur => {
+                        if matches!(this.flyout, Flyout::Start | Flyout::Power) {
+                            this.flyout = Flyout::None;
+                            this.focus.focus(window);
+                            cx.notify();
                         }
                     }
                     _ => {}
@@ -652,6 +769,9 @@ impl Desktop {
             snap: None,
             viewport: window.viewport_size(),
             flyout: Flyout::None,
+            opened: 0,
+            start_all: false,
+            cal_offset: 0,
             start_search,
             menu: None,
             dialog: None,
@@ -667,6 +787,8 @@ impl Desktop {
             assistant: None,
             assistant_open: false,
             selected_icon: None,
+            band_icons: Vec::new(),
+            icon_bounds: Default::default(),
             recent: Vec::new(),
             focus,
             _subs: subs,
@@ -679,7 +801,7 @@ impl Desktop {
     /// panel's tint over it.
     /// `left` is the panel's left edge and `bottom` its gap above the screen's
     /// bottom edge.
-    fn frost(&self, left: Pixels, bottom: Pixels, cx: &App) -> impl IntoElement {
+    fn frost(&self, left: Pixels, bottom: Pixels, tint: gpui::Rgba, cx: &App) -> impl IntoElement {
         let wallpaper = cx.global::<AppSettings>().wallpaper.clone();
         let on = cx.global::<AppSettings>().transparency;
         div()
@@ -694,6 +816,8 @@ impl Desktop {
                         .size_full()
                         .object_fit(gpui::ObjectFit::Cover),
                 )
+                // The tint goes over the blur, like Windows' acrylic.
+                .child(div().absolute().top_0().left_0().size_full().bg(tint))
             })
     }
 
@@ -833,16 +957,18 @@ impl Desktop {
             ((area.size.width - sz.width) / 2. + cascade - px(70.)).max(px(0.)),
             ((area.size.height - sz.height) / 2. + cascade - px(40.)).max(px(0.)),
         );
+        let bounds = Bounds::new(origin, sz);
         self.windows.push(Win {
             id,
             kind,
             title,
             view,
             focus: focus.clone(),
-            bounds: Bounds::new(origin, sz),
+            bounds,
             restore: None,
             minimized: false,
             maximized: false,
+            anim: Some(Anim::new(scaled(bounds, 0.92), bounds, 220).fade(0., 1.)),
         });
         focus.focus(window);
         cx.notify();
@@ -856,21 +982,83 @@ impl Desktop {
     }
 
     pub fn close(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.windows.retain(|w| w.id != id);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            if w.minimized {
+                self.windows.retain(|w| w.id != id);
+            } else {
+                let from = w.anim.map(|a| a.now().0).unwrap_or(w.bounds);
+                w.anim = Some(
+                    Anim::new(from, scaled(w.bounds, 0.94), 140)
+                        .fade(1., 0.)
+                        .then(AnimEnd::Close),
+                );
+            }
+        }
         cx.notify();
+    }
+
+    /// Whether a window is on its way out (closing or minimizing).
+    fn leaving(w: &Win) -> bool {
+        matches!(w.anim, Some(a) if a.end != AnimEnd::Nothing)
+    }
+
+    /// Where a kind's button sits on the taskbar, for minimize and restore.
+    fn taskbar_slot(&self, kind: AppKind) -> Bounds<Pixels> {
+        let mut kinds: Vec<AppKind> = AppKind::PINNED.to_vec();
+        for w in &self.windows {
+            if !kinds.contains(&w.kind) {
+                kinds.push(w.kind);
+            }
+        }
+        let i = kinds.iter().position(|k| *k == kind).unwrap_or(0) + 3;
+        let n = kinds.len() + 3;
+        let total = px(n as f32 * 44. - 4.);
+        let x = (self.viewport.width - total) / 2. + px(i as f32 * 44.);
+        Bounds::new(
+            point(x, self.viewport.height - px(TASKBAR - 4.)),
+            size(px(40.), px(40.)),
+        )
+    }
+
+    /// A window's bounds shrunk toward its taskbar button.
+    fn toward_taskbar(&self, w: &Win) -> Bounds<Pixels> {
+        let slot = self.taskbar_slot(w.kind);
+        let sz = size(w.bounds.size.width * 0.5, w.bounds.size.height * 0.5);
+        Bounds::new(
+            point(
+                slot.origin.x + px(20.) - sz.width / 2.,
+                self.viewport.height - px(TASKBAR) - sz.height * 0.6,
+            ),
+            sz,
+        )
+    }
+
+    /// Glides a window to new bounds.
+    fn glide(w: &mut Win, to: Bounds<Pixels>) {
+        let from = w.anim.map(|a| a.now().0).unwrap_or(w.bounds);
+        w.bounds = to;
+        if from != to {
+            w.anim = Some(Anim::new(from, to, 200));
+        }
     }
 
     fn active_id(&self) -> Option<usize> {
         self.windows
             .iter()
             .rev()
-            .find(|w| !w.minimized)
+            .find(|w| !w.minimized && !Self::leaving(w))
             .map(|w| w.id)
     }
 
     fn activate(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.windows.iter().position(|w| w.id == id) {
+            let from = self.toward_taskbar(&self.windows[i]);
             let mut w = self.windows.remove(i);
+            if w.minimized || matches!(w.anim, Some(a) if a.end == AnimEnd::Minimize) {
+                let start = w.anim.map(|a| a.now().0).unwrap_or(from);
+                let alpha = w.anim.map(|a| a.now().1).unwrap_or(0.);
+                w.anim = Some(Anim::new(start, w.bounds, 220).fade(alpha, 1.));
+            }
             w.minimized = false;
             w.focus.focus(window);
             self.windows.push(w);
@@ -879,8 +1067,20 @@ impl Desktop {
     }
 
     fn minimize(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.minimized = true;
+        let target = self
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| self.toward_taskbar(w));
+        if let (Some(w), Some(to)) = (self.windows.iter_mut().find(|w| w.id == id), target) {
+            if !w.minimized {
+                let from = w.anim.map(|a| a.now().0).unwrap_or(w.bounds);
+                w.anim = Some(
+                    Anim::new(from, to, 200)
+                        .fade(1., 0.)
+                        .then(AnimEnd::Minimize),
+                );
+            }
         }
         if let Some(next) = self.active_id() {
             if let Some(w) = self.windows.iter().find(|w| w.id == next) {
@@ -898,12 +1098,12 @@ impl Desktop {
             if w.maximized {
                 w.maximized = false;
                 if let Some(r) = w.restore.take() {
-                    w.bounds = r;
+                    Self::glide(w, r);
                 }
             } else {
                 w.restore = Some(w.bounds);
                 w.maximized = true;
-                w.bounds = area;
+                Self::glide(w, area);
             }
             cx.notify();
         }
@@ -956,6 +1156,7 @@ impl Desktop {
 
     pub fn show_menu(&mut self, pos: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
         self.flyout = Flyout::None;
+        self.opened += 1;
         self.menu = Some(Menu { pos, items });
         cx.notify();
     }
@@ -1031,6 +1232,19 @@ impl Desktop {
         let Some(drag) = self.drag else { return };
         let area = self.area();
         match drag {
+            Drag::Band { start, .. } => {
+                self.drag = Some(Drag::Band { start, end: pos });
+                let r = band_rect(start, pos);
+                self.band_icons = self
+                    .icon_bounds
+                    .borrow()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.intersects(&r))
+                    .map(|(i, _)| i)
+                    .collect();
+                self.selected_icon = self.band_icons.first().copied();
+            }
             Drag::Move { id, mut grab } => {
                 let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else {
                     return;
@@ -1094,7 +1308,7 @@ impl Desktop {
                 if snap == area {
                     w.maximized = true;
                 }
-                w.bounds = snap;
+                Self::glide(w, snap);
             }
         }
         self.drag = None;
@@ -1132,6 +1346,9 @@ impl Desktop {
     fn toggle_flyout(&mut self, f: Flyout, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.flyout = if self.flyout == f { Flyout::None } else { f };
+        self.opened += 1;
+        self.start_all = false;
+        self.cal_offset = 0;
         if self.flyout == Flyout::Calendar {
             self.unseen = 0;
         }
@@ -1756,7 +1973,7 @@ impl Desktop {
                 w.restore = Some(w.bounds);
             }
             w.maximized = false;
-            w.bounds = zone;
+            Self::glide(w, zone);
         }
         self.snap_menu = None;
         cx.notify();
@@ -1836,6 +2053,29 @@ fn snap_target(pos: Point<Pixels>, area: Bounds<Pixels>) -> Option<Bounds<Pixels
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Finish animations that have run their course.
+        let mut closed = Vec::new();
+        let mut moving = false;
+        for w in &mut self.windows {
+            if let Some(a) = w.anim {
+                if a.done() {
+                    match a.end {
+                        AnimEnd::Close => closed.push(w.id),
+                        AnimEnd::Minimize => w.minimized = true,
+                        AnimEnd::Nothing => {}
+                    }
+                    w.anim = None;
+                } else {
+                    moving = true;
+                }
+            }
+        }
+        if !closed.is_empty() {
+            self.windows.retain(|w| !closed.contains(&w.id));
+        }
+        if moving {
+            window.request_animation_frame();
+        }
         let vp = window.viewport_size();
         if vp != self.viewport {
             let old = self.area();
@@ -1855,6 +2095,16 @@ impl Render for Desktop {
                 .id("desktop")
                 .key_context("Desktop")
                 .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape"
+                        && (this.menu.is_some() || this.flyout != Flyout::None)
+                    {
+                        this.menu = None;
+                        this.flyout = Flyout::None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .size_full()
                 .relative()
                 .overflow_hidden()
@@ -1912,10 +2162,15 @@ impl Render for Desktop {
                         .size_full()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
+                            cx.listener(|this, e: &MouseDownEvent, window, cx| {
                                 this.selected_icon = None;
+                                this.band_icons.clear();
                                 this.close_overlays(cx);
                                 this.focus.focus(window);
+                                this.drag = Some(Drag::Band {
+                                    start: e.position,
+                                    end: e.position,
+                                });
                                 cx.notify();
                             }),
                         )
@@ -1927,6 +2182,23 @@ impl Render for Desktop {
                         ),
                 )
                 .child(self.render_icons(&t, cx));
+        if let Some(Drag::Band { start, end }) = self.drag {
+            let r = band_rect(start, end);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(r.origin.x)
+                    .top(r.origin.y)
+                    .w(r.size.width)
+                    .h(r.size.height)
+                    .bg(gpui::Rgba {
+                        a: 0.25,
+                        ..t.accent
+                    })
+                    .border_1()
+                    .border_color(gpui::Rgba { a: 0.8, ..t.accent }),
+            );
+        }
 
         for w in self.windows.iter().filter(|w| !w.minimized) {
             root = root.child(self.render_window(w, &t, cx));
@@ -1976,15 +2248,40 @@ impl Render for Desktop {
             }
         }
         root = root.child(self.render_taskbar(&t, window, cx));
+        // Start and the flyouts rise from the taskbar as they fade in.
+        let rise = |el: gpui::Div, key: &'static str, gen: usize| {
+            el.with_animation(
+                (key, gen),
+                Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                |el, d| {
+                    let off = px(36. * (1. - d));
+                    el.opacity(d).top(off).bottom(-off)
+                },
+            )
+        };
+        let layer = || div().absolute().left_0().right_0().top_0().bottom_0();
+        let gen = self.opened;
         root = match self.flyout {
-            Flyout::Start => root.child(self.render_start(&t, window, cx)),
+            Flyout::Start => root.child(rise(
+                layer().child(self.render_start(&t, window, cx)),
+                "start-rise",
+                gen,
+            )),
             Flyout::Power => root
-                .child(self.render_start(&t, window, cx))
+                .child(layer().child(self.render_start(&t, window, cx)))
                 .child(self.render_power(&t, cx)),
-            Flyout::Quick => root.child(self.render_quick(&t, cx)),
-            Flyout::Calendar => root
-                .child(self.render_calendar(&t, cx))
-                .child(self.render_notices(&t, cx)),
+            Flyout::Quick => root.child(rise(
+                layer().child(self.render_quick(&t, cx)),
+                "quick-rise",
+                gen,
+            )),
+            Flyout::Calendar => root.child(rise(
+                layer()
+                    .child(self.render_calendar(&t, cx))
+                    .child(self.render_notices(&t, cx)),
+                "cal-rise",
+                gen,
+            )),
             Flyout::None => root,
         };
         if let Some(menu) = &self.menu {
@@ -1998,7 +2295,18 @@ impl Render for Desktop {
                         cx.notify();
                     })),
             );
-            root = root.child(self.render_menu(menu, &t, cx));
+            root = root.child(
+                layer()
+                    .child(self.render_menu(menu, &t, cx))
+                    .with_animation(
+                        ("menu-in", gen),
+                        Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                        |el, d| {
+                            let off = px(-8. * (1. - d));
+                            el.opacity(d).top(off).bottom(-off)
+                        },
+                    ),
+            );
         }
         if !self.toasts.is_empty() {
             root = root.child(self.render_toasts(&t, cx));
@@ -2082,9 +2390,25 @@ impl Desktop {
             .content_start()
             .gap(px(4.))
             .children(all.into_iter().enumerate().map(|(i, (name, ic))| {
-                let selected = self.selected_icon == Some(i);
+                let selected = self.selected_icon == Some(i) || self.band_icons.contains(&i);
+                let rec = self.icon_bounds.clone();
                 div()
                     .id(("desk-icon", i))
+                    .relative()
+                    .child(
+                        canvas(
+                            move |b, _, _| {
+                                let mut v = rec.borrow_mut();
+                                if v.len() <= i {
+                                    v.resize(i + 1, Bounds::default());
+                                }
+                                v[i] = b;
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .w(px(78.))
                     .py(px(6.))
                     .flex()
@@ -2092,10 +2416,10 @@ impl Desktop {
                     .items_center()
                     .gap(px(4.))
                     .rounded(px(4.))
+                    .border_1()
+                    .border_color(gpui::Rgba { a: 0., ..t.accent })
                     .when(selected, |d| {
-                        d.bg(sel)
-                            .border_1()
-                            .border_color(gpui::Rgba { a: 0.4, ..t.accent })
+                        d.bg(sel).border_color(gpui::Rgba { a: 0.4, ..t.accent })
                     })
                     .hover(move |s| s.bg(hover))
                     .child(icon(ic, 40.))
@@ -2114,7 +2438,7 @@ impl Desktop {
                                     .absolute()
                                     .top(px(1.))
                                     .left(px(3.))
-                                    .w_full()
+                                    .right(px(1.))
                                     .text_color(gpui::rgba(0x000000aa))
                                     .child(name.clone()),
                             )
@@ -2126,6 +2450,7 @@ impl Desktop {
                             cx.stop_propagation();
                             this.close_overlays(cx);
                             this.selected_icon = Some(i);
+                            this.band_icons.clear();
                             if e.click_count >= 2 {
                                 this.open_desktop_icon(i, window, cx);
                             }
@@ -2294,8 +2619,12 @@ impl Desktop {
     fn render_window(&self, w: &Win, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let id = w.id;
         let active = self.active_id() == Some(id);
-        let b = w.bounds;
-        let radius = if w.maximized { px(0.) } else { px(8.) };
+        let (b, alpha) = w.anim.map(|a| a.now()).unwrap_or((w.bounds, 1.));
+        let radius = if w.maximized && w.anim.is_none() {
+            px(0.)
+        } else {
+            px(8.)
+        };
         let title_color = if active { t.text } else { t.text_faint };
         let hover = t.hover;
         let close_hover = t.close_hover;
@@ -2485,12 +2814,7 @@ impl Desktop {
         if matches!(self.snap_menu, Some((sid, _, _)) if sid == id) && !w.maximized {
             frame = frame.child(self.render_snap_menu(id, t, cx));
         }
-        let top = b.origin.y;
-        frame.with_animation(
-            ("win-open", id),
-            Animation::new(Duration::from_millis(170)).with_easing(ease_out_quint()),
-            move |el, d| el.opacity(d).top(top + px(14. * (1. - d))),
-        )
+        frame.opacity(alpha)
     }
 
     fn render_taskbar(
@@ -2681,7 +3005,7 @@ impl Desktop {
             .border_color(t.stroke)
             .flex()
             .items_center()
-            .child(self.frost(px(0.), px(0.), cx))
+            .child(self.frost(px(0.), px(0.), t.taskbar, cx))
             .child(div().flex_1())
             .child(center)
             .child(div().flex_1().flex().justify_end().child(tray))
@@ -2725,59 +3049,144 @@ impl Desktop {
             .child(glyph("search", 16., t.text_muted))
             .child(div().flex_1().child(self.start_search.clone()));
 
-        let body =
-            if q.trim().is_empty() {
-                let pinned: Vec<(SharedString, &'static str, Launch)> = vec![
-                    ("File Explorer".into(), "explorer", Launch::Explorer(None)),
-                    (
-                        "Terminal".into(),
-                        "terminal",
-                        Launch::Terminal {
-                            dir: None,
-                            command: None,
-                        },
-                    ),
-                    ("Task Manager".into(), "taskmgr", Launch::TaskManager(None)),
-                    ("Claude".into(), "claude", Launch::Claude),
-                    ("Store".into(), "store", Launch::Store),
-                    ("Settings".into(), "settings", Launch::Settings(None)),
-                    ("Notepad".into(), "notepad", Launch::Notepad(None)),
-                    (
-                        "This Server".into(),
-                        "server",
-                        Launch::Explorer(Some("/".into())),
-                    ),
-                    (
-                        "Logs".into(),
-                        "file-log",
-                        Launch::Explorer(Some("/var/log".into())),
-                    ),
-                    (
-                        "Services".into(),
-                        "system",
-                        Launch::TaskManager(Some(taskmgr::Page::Services)),
-                    ),
-                    (
-                        "Updates".into(),
-                        "update",
-                        Launch::Settings(Some(settings::Page::Update)),
-                    ),
-                    (
-                        "Storage".into(),
-                        "drive",
-                        Launch::Settings(Some(settings::Page::Storage)),
-                    ),
-                    (
-                        "Network".into(),
-                        "network",
-                        Launch::Settings(Some(settings::Page::Network)),
-                    ),
-                    (
-                        "Personalize".into(),
-                        "personalize",
-                        Launch::Settings(Some(settings::Page::Personalization)),
-                    ),
-                ];
+        let body = if q.trim().is_empty() {
+            let pinned: Vec<(SharedString, &'static str, Launch)> = vec![
+                ("File Explorer".into(), "explorer", Launch::Explorer(None)),
+                (
+                    "Terminal".into(),
+                    "terminal",
+                    Launch::Terminal {
+                        dir: None,
+                        command: None,
+                    },
+                ),
+                ("Task Manager".into(), "taskmgr", Launch::TaskManager(None)),
+                ("Claude".into(), "claude", Launch::Claude),
+                ("Store".into(), "store", Launch::Store),
+                ("Settings".into(), "settings", Launch::Settings(None)),
+                ("Notepad".into(), "notepad", Launch::Notepad(None)),
+                (
+                    "This Server".into(),
+                    "server",
+                    Launch::Explorer(Some("/".into())),
+                ),
+                (
+                    "Logs".into(),
+                    "file-log",
+                    Launch::Explorer(Some("/var/log".into())),
+                ),
+                (
+                    "Services".into(),
+                    "system",
+                    Launch::TaskManager(Some(taskmgr::Page::Services)),
+                ),
+                (
+                    "Updates".into(),
+                    "update",
+                    Launch::Settings(Some(settings::Page::Update)),
+                ),
+                (
+                    "Storage".into(),
+                    "drive",
+                    Launch::Settings(Some(settings::Page::Storage)),
+                ),
+                (
+                    "Network".into(),
+                    "network",
+                    Launch::Settings(Some(settings::Page::Network)),
+                ),
+                (
+                    "Personalize".into(),
+                    "personalize",
+                    Launch::Settings(Some(settings::Page::Personalization)),
+                ),
+            ];
+            let pill = |id: &'static str, label: &'static str, back: bool| {
+                div()
+                    .id(id)
+                    .h(px(24.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(4.))
+                    .bg(t.control)
+                    .border_1()
+                    .border_color(t.control_border)
+                    .text_size(px(12.))
+                    .hover(move |s| s.bg(hover))
+                    .when(back, |d| d.child(glyph("chevron-left", 10., t.text)))
+                    .child(label)
+                    .when(!back, |d| d.child(glyph("chevron-right", 10., t.text)))
+            };
+            if self.start_all {
+                // Every app, A to Z, with a letter over each group.
+                let mut all = pinned.clone();
+                all.sort_by_key(|a| a.0.to_lowercase());
+                let mut list = div()
+                    .id("all-apps")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(40.))
+                    .pb(px(12.))
+                    .flex()
+                    .flex_col();
+                let mut last = ' ';
+                for (i, (name, ic, launch)) in all.into_iter().enumerate() {
+                    let letter = name.chars().next().unwrap_or(' ').to_ascii_uppercase();
+                    if letter != last {
+                        last = letter;
+                        list = list.child(
+                            div()
+                                .h(px(32.))
+                                .px(px(12.))
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(letter.to_string()),
+                        );
+                    }
+                    list = list.child(
+                        div()
+                            .id(("all", i))
+                            .h(px(40.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(hover))
+                            .child(icon(ic, 24.))
+                            .child(div().text_size(px(13.)).child(name))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open(launch.clone(), window, cx)
+                            })),
+                    );
+                }
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .pt(px(24.))
+                    .child(
+                        div()
+                            .px(px(52.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(ui::section_title("All", t))
+                            .child(pill("start-back", "Back", true).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.start_all = false;
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                    .child(list)
+            } else {
                 let grid = div().flex().flex_wrap().px(px(24.)).children(
                     pinned
                         .into_iter()
@@ -2860,8 +3269,15 @@ impl Desktop {
                         div()
                             .px(px(52.))
                             .flex()
+                            .items_center()
                             .justify_between()
-                            .child(ui::section_title("Pinned", t)),
+                            .child(ui::section_title("Pinned", t))
+                            .child(pill("start-all", "All", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.start_all = true;
+                                    cx.notify();
+                                },
+                            ))),
                     )
                     .child(grid)
                     .child(
@@ -2871,38 +3287,39 @@ impl Desktop {
                             .child(ui::section_title("Recommended", t)),
                     )
                     .child(rec)
-            } else {
-                let results = self.start_results(&q);
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .p(px(24.))
-                    .child(div().pb(px(8.)).child(ui::section_title("Best match", t)))
-                    .children(
-                        results
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (label, launch, ic))| {
-                                div()
-                                    .id(("result", i))
-                                    .h(px(44.))
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .rounded(px(4.))
-                                    .when(i == 0, |d| d.bg(t.selected))
-                                    .hover(move |s| s.bg(hover))
-                                    .child(icon(ic, 24.))
-                                    .child(div().text_size(px(14.)).child(label))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open(launch.clone(), window, cx)
-                                    }))
-                            }),
-                    )
-            };
+            }
+        } else {
+            let results = self.start_results(&q);
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .p(px(24.))
+                .child(div().pb(px(8.)).child(ui::section_title("Best match", t)))
+                .children(
+                    results
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (label, launch, ic))| {
+                            div()
+                                .id(("result", i))
+                                .h(px(44.))
+                                .px(px(12.))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .rounded(px(4.))
+                                .when(i == 0, |d| d.bg(t.selected))
+                                .hover(move |s| s.bg(hover))
+                                .child(icon(ic, 24.))
+                                .child(div().text_size(px(14.)).child(label))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open(launch.clone(), window, cx)
+                                }))
+                        }),
+                )
+        };
 
         let user = format!("{}@{}", self.server.info.user, self.server.info.hostname);
         let footer = div()
@@ -2950,7 +3367,7 @@ impl Desktop {
             .border_color(t.stroke_strong)
             .shadow(shadow(t, 16., 40.))
             .occlude()
-            .child(self.frost(left, px(TASKBAR + 12.), cx))
+            .child(self.frost(left, px(TASKBAR + 12.), t.start, cx))
             .child(search)
             .child(body)
             .child(footer)
@@ -3075,7 +3492,12 @@ impl Desktop {
             .border_color(t.stroke_strong)
             .shadow(shadow(t, 16., 40.))
             .occlude()
-            .child(self.frost(self.viewport.width - px(372.), px(TASKBAR + 12.), cx))
+            .child(self.frost(
+                self.viewport.width - px(372.),
+                px(TASKBAR + 12.),
+                t.flyout,
+                cx,
+            ))
             .child(
                 div()
                     .p(px(20.))
@@ -3255,9 +3677,9 @@ impl Desktop {
             .id("notices")
             .absolute()
             .right(px(12.))
-            .bottom(px(TASKBAR + 12. + 418.))
+            .bottom(px(TASKBAR + 12. + 470.))
             .w(px(334.))
-            .max_h(self.viewport.height - px(TASKBAR + 12. + 418. + 12.))
+            .max_h(self.viewport.height - px(TASKBAR + 12. + 470. + 12.))
             .overflow_y_scroll()
             .rounded(px(8.))
             .bg(gpui::Rgba {
@@ -3321,27 +3743,40 @@ impl Desktop {
 
     fn render_calendar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Local::now();
-        let first = now.with_day(1).unwrap();
+        // The month on show, which the arrows move.
+        let idx = now.year() * 12 + now.month0() as i32 + self.cal_offset;
+        let (y, m) = (idx.div_euclid(12), idx.rem_euclid(12) as u32 + 1);
+        let first = chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap();
         let lead = first.weekday().num_days_from_sunday() as i64;
-        let days_in_month = {
-            let (y, m) = (now.year(), now.month());
-            let next = if m == 12 {
-                chrono::NaiveDate::from_ymd_opt(y + 1, 1, 1)
-            } else {
-                chrono::NaiveDate::from_ymd_opt(y, m + 1, 1)
-            };
-            (next.unwrap() - chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap()).num_days()
+        // Six full weeks, with the days of the months around it shown faint,
+        // as Windows does.
+        let cells: Vec<(u32, bool)> = (0..42i64)
+            .map(|i| {
+                let d = first + chrono::Duration::days(i - lead);
+                (d.day(), d.month() == m)
+            })
+            .collect();
+        let today = if self.cal_offset == 0 {
+            Some(now.day())
+        } else {
+            None
         };
-        let mut cells = Vec::new();
-        for i in 0..42i64 {
-            let day = i - lead + 1;
-            cells.push(if day >= 1 && day <= days_in_month {
-                Some(day as u32)
-            } else {
-                None
-            });
-        }
-        let today = now.day();
+        let hover = t.hover;
+        let arrow = |id: &'static str, g: &'static str, step: i32| {
+            div()
+                .id(id)
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .hover(move |s| s.bg(hover))
+                .child(glyph(g, 14., t.text))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.cal_offset += step;
+                    cx.notify();
+                }))
+        };
         div()
             .id("calendar")
             .absolute()
@@ -3355,7 +3790,12 @@ impl Desktop {
             .border_color(t.stroke_strong)
             .shadow(shadow(t, 16., 40.))
             .occlude()
-            .child(self.frost(self.viewport.width - px(346.), px(TASKBAR + 12.), cx))
+            .child(self.frost(
+                self.viewport.width - px(346.),
+                px(TASKBAR + 12.),
+                t.flyout,
+                cx,
+            ))
             .child(
                 div()
                     .px(px(16.))
@@ -3374,11 +3814,19 @@ impl Desktop {
                     .gap(px(4.))
                     .child(
                         div()
-                            .px(px(6.))
+                            .pl(px(6.))
                             .pb(px(8.))
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(now.format("%B %Y").to_string()),
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(first.format("%B %Y").to_string()),
+                            )
+                            .child(arrow("cal-up", "chevron-up", -1))
+                            .child(arrow("cal-down", "chevron-down", 1)),
                     )
                     .child(div().flex().children(
                         ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].iter().map(|d| {
@@ -3394,8 +3842,8 @@ impl Desktop {
                     ))
                     .children((0..6).map(|row| {
                         div().flex().children((0..7).map(|col| {
-                            let c = cells[row * 7 + col];
-                            let is_today = c == Some(today);
+                            let (day, inside) = cells[row * 7 + col];
+                            let is_today = inside && Some(day) == today;
                             div()
                                 .w(px(44.))
                                 .h(px(40.))
@@ -3410,8 +3858,9 @@ impl Desktop {
                                         .items_center()
                                         .justify_center()
                                         .text_size(px(14.))
+                                        .when(!inside, |d| d.text_color(t.text_faint))
                                         .when(is_today, |d| d.bg(t.accent).text_color(t.on_accent))
-                                        .child(c.map(|d| d.to_string()).unwrap_or_default()),
+                                        .child(day.to_string()),
                                 )
                         }))
                     })),
@@ -3449,8 +3898,14 @@ impl Desktop {
         if x + width > self.viewport.width {
             x = (self.viewport.width - width - px(4.)).max(px(0.));
         }
-        if y + px(height) > self.viewport.height - px(TASKBAR) {
-            y = (y - px(height)).max(px(0.));
+        let floor = self.viewport.height - px(TASKBAR);
+        if y + px(height) > floor {
+            // Open upward when there's room, otherwise sit on the taskbar.
+            y = if y - px(height) >= px(0.) {
+                y - px(height)
+            } else {
+                (floor - px(height) - px(4.)).max(px(0.))
+            };
         }
         div()
             .id("menu")

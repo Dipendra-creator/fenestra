@@ -16,7 +16,7 @@ use gpui::{
     Rgba, ScrollHandle, Window,
 };
 
-use crate::chat::{self, AskState, ChatItem, Palette, ToolState};
+use crate::chat::{self, serif, AskState, ChatItem, Palette, ToolState};
 use crate::code_login::{self, CodeState, HasCode};
 use crate::desktop::AppCtx;
 use crate::secrets;
@@ -79,6 +79,8 @@ pub struct ClaudeApp {
     next_chat: usize,
     has_key: bool,
     code: CodeState,
+    /// The chats list on the left, which the person can fold away.
+    side_open: bool,
     input: Entity<TextInput>,
     key_input: Entity<TextInput>,
     remember: bool,
@@ -127,6 +129,7 @@ impl ClaudeApp {
             next_chat: 1,
             has_key: secrets::api_key().is_some(),
             code: CodeState::Checking,
+            side_open: true,
             input,
             key_input,
             remember: true,
@@ -704,6 +707,78 @@ impl ClaudeApp {
             })
     }
 
+    /// The button that folds the chats list away or brings it back.
+    fn side_toggle(
+        &self,
+        p: Palette,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hover = look.side_hover;
+        div()
+            .id("side-toggle")
+            .absolute()
+            .left(px(12.))
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .hover(move |s| s.bg(hover))
+            .child(glyph("menu", 16., p.muted))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.side_open = !this.side_open;
+                cx.notify();
+            }))
+    }
+
+    /// Copy and Retry under Claude's last reply, as in Claude's own app.
+    fn reply_actions(
+        &self,
+        reply: String,
+        p: Palette,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover = look.side_hover;
+        let btn = |id: &'static str, g: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .hover(move |s| s.bg(hover))
+                .cursor_pointer()
+                .child(glyph(g, 13., p.muted))
+                .child(label)
+        };
+        div()
+            .pt(px(6.))
+            .flex()
+            .gap(px(2.))
+            .child(
+                btn("reply-copy", "copy", "Copy").on_click(cx.listener(move |_, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(reply.clone()));
+                })),
+            )
+            .child(btn("reply-retry", "refresh", "Retry").on_click(cx.listener(
+                |this, _, _, cx| {
+                    let last = this.chat().items.iter().rev().find_map(|i| match i {
+                        ChatItem::User(t) => Some(t.clone()),
+                        _ => None,
+                    });
+                    if let Some(t) = last {
+                        this.ask(t, cx);
+                    }
+                },
+            )))
+    }
+
     fn sidebar(&self, p: Palette, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = look.side_hover;
         let current = self.current;
@@ -884,16 +959,6 @@ impl ClaudeApp {
     }
 }
 
-fn serif() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "New York"
-    } else if cfg!(target_os = "windows") {
-        "Georgia"
-    } else {
-        "DejaVu Serif"
-    }
-}
-
 /// A chat's title from its first message.
 fn title_from(text: &str) -> String {
     let t = text.trim();
@@ -952,11 +1017,13 @@ impl Render for ClaudeApp {
             let chip_hover = look.side_hover;
             div()
                 .flex_1()
+                .relative()
                 .flex()
                 .flex_col()
                 .justify_center()
                 .px(px(32.))
                 .pb(px(60.))
+                .child(self.side_toggle(p, look, cx).top(px(8.)))
                 .child(div().flex().justify_center().child(
                     div()
                         .flex_1()
@@ -1038,8 +1105,10 @@ impl Render for ClaudeApp {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .relative()
                         .text_size(px(14.))
                         .text_color(p.text)
+                        .child(self.side_toggle(p, look, cx).top(px(8.)))
                         .child(div().max_w(px(480.)).truncate().child(self.chat().title.clone())),
                 )
                 .child(
@@ -1064,6 +1133,15 @@ impl Render for ClaudeApp {
                                     Self::answer,
                                     Self::toggle,
                                 ))
+                                .when_some(
+                                    (!busy)
+                                        .then(|| match items.last() {
+                                            Some(ChatItem::Reply(r)) => Some(r.clone()),
+                                            _ => None,
+                                        })
+                                        .flatten(),
+                                    |d, reply| d.child(self.reply_actions(reply, p, look, cx)),
+                                )
                                 .when(busy, |d| {
                                     d.child(
                                         div()
@@ -1105,7 +1183,9 @@ impl Render for ClaudeApp {
             .flex()
             .bg(look.bg)
             .text_color(p.text)
-            .when(self.ready(), |d| d.child(self.sidebar(p, look, cx)))
+            .when(self.ready() && self.side_open, |d| {
+                d.child(self.sidebar(p, look, cx))
+            })
             .child(main)
     }
 }

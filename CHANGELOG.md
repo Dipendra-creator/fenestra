@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Windows-style motion: windows grow in when they open, shrink away when they close, fly to the taskbar when minimized and back when restored, and glide when maximized or snapped. Start, quick settings, the calendar and right-click menus rise and fade in.
+- Start, the taskbar and the flyouts use Windows' grey frosted glass. Start has an All apps list (A to Z), and Esc closes Start, flyouts and menus.
+- The calendar moves between months and shows the days of the months around it.
+- Drag on the desktop to draw a selection box over icons.
+- Claude app: replies in a book-style font, Copy and Retry under Claude's answer, and a button to fold the chats list away.
+- Fixes: a tall right-click menu near the bottom of the screen now sits above the taskbar instead of jumping to the top; desktop icon labels no longer double up.
+
 ## 0.3.1
 
 - The Claude app and the assistant now use Claude Code's own sign-in on the server, so no API key is needed. Sign in once in Terminal and both notice it by themselves, with no restart. An API key still works if you prefer one.
