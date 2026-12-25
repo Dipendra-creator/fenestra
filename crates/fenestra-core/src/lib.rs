@@ -8,10 +8,12 @@
 pub mod ai;
 pub mod archive;
 pub mod claude_code;
+pub mod events;
 pub mod extras;
 pub mod parse;
 pub mod paths;
 pub mod quote;
+pub mod schedule;
 pub mod server;
 pub mod ssh;
 pub mod store;

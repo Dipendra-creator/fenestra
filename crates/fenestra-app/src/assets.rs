@@ -280,6 +280,8 @@ bundled! {
     "run" => "../assets/icons/run.png",
     "web" => "../assets/icons/web.png",
     "panel" => "../assets/icons/panel.png",
+    "events" => "../assets/icons/events.png",
+    "scheduler" => "../assets/icons/scheduler.png",
     "server" => "../assets/icons/server.png",
     "settings" => "../assets/icons/settings.png",
     "system" => "../assets/icons/system.png",

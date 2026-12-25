@@ -132,6 +132,21 @@ ICON_SVG = {
 <path d="M17 42a15 15 0 0 1 30 0" fill="none" stroke="#ede9fe" stroke-width="5" stroke-linecap="round"/>
 <path d="M32 42l8-10" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/><circle cx="32" cy="42" r="3.5" fill="#fff"/>
 <rect x="13" y="48" width="38" height="3" rx="1.5" fill="#c4b5fd"/>''',
+    # Event Viewer: a log page with a warning badge.
+    "events": f'''<defs>{grad("ev", "#f8fafc", "#dbe3ee")}{grad("eb", "#ffcf4d", "#f08a1c")}</defs>
+<rect x="9" y="6" width="38" height="50" rx="5" fill="url(#ev)" stroke="#9aa8bb" stroke-width="1.5"/>
+<rect x="15" y="15" width="6" height="3.2" rx="1.6" fill="#ef4444"/><rect x="24" y="15" width="17" height="3.2" rx="1.6" fill="#8f9bb0"/>
+<rect x="15" y="23" width="6" height="3.2" rx="1.6" fill="#f59e0b"/><rect x="24" y="23" width="17" height="3.2" rx="1.6" fill="#8f9bb0"/>
+<rect x="15" y="31" width="6" height="3.2" rx="1.6" fill="#3b82f6"/><rect x="24" y="31" width="13" height="3.2" rx="1.6" fill="#8f9bb0"/>
+<path d="M44 33l13 23H31z" fill="url(#eb)" stroke="#c46a0c" stroke-width="1.2" stroke-linejoin="round"/>
+<rect x="42.7" y="40" width="2.6" height="8" rx="1.3" fill="#fff"/><circle cx="44" cy="51.5" r="1.6" fill="#fff"/>''',
+    # Task Scheduler: a calendar page with a clock.
+    "scheduler": f'''<defs>{grad("sc", "#5aa9ff", "#2563eb", 0, 0, 1, 1)}{grad("sk", "#ffffff", "#e3ecf9")}</defs>
+<rect x="6" y="10" width="44" height="42" rx="6" fill="#ffffff" stroke="#9aa8bb" stroke-width="1.5"/>
+<rect x="6" y="10" width="44" height="12" rx="6" fill="url(#sc)"/><rect x="6" y="16" width="44" height="6" fill="url(#sc)"/>
+<rect x="15" y="6" width="4" height="9" rx="2" fill="#4b5d76"/><rect x="37" y="6" width="4" height="9" rx="2" fill="#4b5d76"/>''' + "".join(f'<rect x="{12 + c * 9}" y="{27 + r * 8}" width="5" height="4" rx="1" fill="#b8c6da"/>' for r in range(3) for c in range(4)) + '''
+<circle cx="46" cy="46" r="13" fill="url(#sk)" stroke="#2563eb" stroke-width="2.5"/>
+<path d="M46 39v8l5 3" fill="none" stroke="#2563eb" stroke-width="2.6" stroke-linecap="round"/>''',
     # File list icons.
     # Recycle bin: a ribbed bin, with papers in it when full.
     "recycle-empty": f'''<defs>{grad("re", "#dfe7f2", "#a9b8cc")}{grad("rl", "#f2f6fb", "#c6d2e2")}</defs>

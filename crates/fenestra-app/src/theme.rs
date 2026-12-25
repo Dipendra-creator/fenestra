@@ -47,6 +47,8 @@ pub struct AppSettings {
     pub hands_free: bool,
     /// Whisper's language: "" lets it decide, or "hi", "en".
     pub voice_language: String,
+    /// Clipboard history (Win+V). Off until turned on, as in Windows.
+    pub clipboard_history: bool,
 }
 
 impl Default for AppSettings {
@@ -66,6 +68,7 @@ impl Default for AppSettings {
             speak_replies: true,
             hands_free: false,
             voice_language: String::new(),
+            clipboard_history: false,
         }
     }
 }

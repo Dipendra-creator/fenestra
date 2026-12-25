@@ -48,7 +48,8 @@ actions!(
         SnapRight,
         SnapUp,
         SnapDown,
-        OpenSettings
+        OpenSettings,
+        ShowClipboard
     ]
 );
 
@@ -86,6 +87,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("super-up", SnapUp, Some("Desktop")),
         KeyBinding::new("ctrl-alt-up", SnapUp, Some("Desktop")),
         KeyBinding::new("super-down", SnapDown, Some("Desktop")),
+        KeyBinding::new("super-v", ShowClipboard, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-v", ShowClipboard, Some("Desktop")),
         KeyBinding::new("ctrl-alt-down", SnapDown, Some("Desktop")),
     ]);
 }
@@ -108,6 +111,10 @@ pub enum AppKind {
     WebApps,
     /// One web app or page, in the page viewer.
     Browser,
+    /// The server's system journal.
+    Events,
+    /// Timed jobs (cron and systemd timers).
+    Scheduler,
 }
 
 impl AppKind {
@@ -125,6 +132,8 @@ impl AppKind {
             AppKind::Exe => "Windows program",
             AppKind::WebApps => "Web apps",
             AppKind::Browser => "Web page",
+            AppKind::Events => "Event Viewer",
+            AppKind::Scheduler => "Task Scheduler",
         }
     }
 
@@ -142,6 +151,8 @@ impl AppKind {
             AppKind::Exe => "run",
             AppKind::WebApps => "web",
             AppKind::Browser => "web",
+            AppKind::Events => "events",
+            AppKind::Scheduler => "scheduler",
         }
     }
 
@@ -159,6 +170,8 @@ impl AppKind {
             AppKind::Exe => (1060., 770.),
             AppKind::WebApps => (1000., 680.),
             AppKind::Browser => (1200., 800.),
+            AppKind::Events => (1120., 720.),
+            AppKind::Scheduler => (1080., 680.),
         };
         size(px(w), px(h))
     }
@@ -171,6 +184,7 @@ impl AppKind {
                 | AppKind::Store
                 | AppKind::Claude
                 | AppKind::WebApps
+                | AppKind::Scheduler
         )
     }
 
@@ -181,6 +195,9 @@ impl AppKind {
             AppKind::Explorer | AppKind::Terminal | AppKind::Notepad
         )
     }
+
+    /// In Start and search, but not pinned to the taskbar.
+    pub const MORE: [AppKind; 2] = [AppKind::Events, AppKind::Scheduler];
 
     pub const PINNED: [AppKind; 8] = [
         AppKind::Explorer,
@@ -216,6 +233,9 @@ pub enum Launch {
     Exe(String),
     WebApps,
     Web(crate::apps::web::WebTarget),
+    /// Event Viewer, showing one program's events when given.
+    Events(Option<String>),
+    Scheduler,
 }
 
 impl Launch {
@@ -233,6 +253,8 @@ impl Launch {
             Launch::Exe(_) => AppKind::Exe,
             Launch::WebApps => AppKind::WebApps,
             Launch::Web(_) => AppKind::Browser,
+            Launch::Events(_) => AppKind::Events,
+            Launch::Scheduler => AppKind::Scheduler,
         }
     }
 
@@ -252,6 +274,8 @@ impl Launch {
             AppKind::Claude => Launch::Claude,
             AppKind::Exe => Launch::Explorer(None),
             AppKind::WebApps | AppKind::Browser => Launch::WebApps,
+            AppKind::Events => Launch::Events(None),
+            AppKind::Scheduler => Launch::Scheduler,
         }
     }
 }
@@ -711,6 +735,7 @@ enum Flyout {
     Quick,
     Calendar,
     Power,
+    Clipboard,
 }
 
 pub enum DesktopEvent {
@@ -747,6 +772,11 @@ pub struct Desktop {
     /// Notifications shown so far, newest first, for the notification center.
     notices: Vec<Notice>,
     unseen: usize,
+    /// Text copied lately, newest first, kept in memory only (Win+V).
+    clips: Vec<String>,
+    last_clip: Option<String>,
+    /// What had the keyboard before clipboard history opened.
+    clip_return: Option<FocusHandle>,
     /// Alt+Tab: the window picked so far, as a place in most-recent order.
     switcher: Option<usize>,
     /// The window whose snap layouts are showing, and whether the pointer is
@@ -834,6 +864,23 @@ impl Desktop {
                 .timer(Duration::from_secs(15))
                 .await;
         });
+        // Clipboard history: notice new text on the clipboard once a second.
+        let clip_watch = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let ok = this
+                .update(cx, |d, cx| {
+                    if !cx.global::<AppSettings>().clipboard_history {
+                        return;
+                    }
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        d.note_clip(text, cx);
+                    }
+                })
+                .is_ok();
+            if !ok {
+                break;
+            }
+        });
         Self {
             server,
             monitor,
@@ -856,6 +903,9 @@ impl Desktop {
             desk_files: Vec::new(),
             notices: Vec::new(),
             unseen: 0,
+            clips: Vec::new(),
+            last_clip: None,
+            clip_return: None,
             switcher: None,
             snap_menu: None,
             snap_assist: None,
@@ -868,7 +918,7 @@ impl Desktop {
             recent: Vec::new(),
             focus,
             _subs: subs,
-            _tasks: vec![poll],
+            _tasks: vec![poll, clip_watch],
         }
     }
 
@@ -895,6 +945,264 @@ impl Desktop {
                 // The tint goes over the blur, like Windows' acrylic.
                 .child(div().absolute().top_0().left_0().size_full().bg(tint))
             })
+    }
+
+    fn note_clip(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.last_clip.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.last_clip = Some(text.clone());
+        if text.trim().is_empty() || text.len() > 100_000 {
+            return;
+        }
+        self.clips.retain(|c| c != &text);
+        self.clips.insert(0, text);
+        self.clips.truncate(25);
+        if self.flyout == Flyout::Clipboard {
+            cx.notify();
+        }
+    }
+
+    fn show_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flyout == Flyout::Clipboard {
+            self.close_clipboard(window, cx);
+            return;
+        }
+        if cx.global::<AppSettings>().clipboard_history {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                self.note_clip(text, cx);
+            }
+        }
+        self.clip_return = window.focused(cx);
+        self.toggle_flyout(Flyout::Clipboard, window, cx);
+        self.focus.focus(window);
+    }
+
+    fn close_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flyout = Flyout::None;
+        if let Some(f) = self.clip_return.take() {
+            f.focus(window);
+        }
+        cx.notify();
+    }
+
+    /// Puts an item back on the clipboard and pastes it where the keyboard was.
+    fn paste_clip(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.clips.get(i).cloned() else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        self.last_clip = Some(text.clone());
+        self.clips.remove(i);
+        self.clips.insert(0, text);
+        let had_focus = self.clip_return.is_some();
+        self.close_clipboard(window, cx);
+        if had_focus {
+            cx.defer_in(window, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::text_input::Paste), cx);
+            });
+        }
+    }
+
+    fn render_clipboard(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = t.hover;
+        let mut list = div()
+            .id("clip-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+        let on = cx.global::<AppSettings>().clipboard_history;
+        if !on {
+            list = list.child(
+                div()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .items_start()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Clipboard history is off"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.text_muted)
+                            .child("Turn it on to keep the last 25 things you copy, here and in other apps on this computer, while Fenestra is open. Nothing is saved to disk or sent to the server."),
+                    )
+                    .child(
+                        ui::accent_button("clip-on", "Turn on", t).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                crate::app::update_settings(cx, |s| s.clipboard_history = true);
+                                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                    this.last_clip = None;
+                                    this.note_clip(text, cx);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        } else if self.clips.is_empty() {
+            list =
+                list.child(
+                    div()
+                        .p(px(16.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Nothing here yet"),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.text_muted).child(
+                            "Text you copy shows up here, so you can paste it again later.",
+                        )),
+                );
+        }
+        for (i, c) in self.clips.iter().enumerate() {
+            let shown: String = {
+                let mut lines = c.lines().filter(|l| !l.trim().is_empty());
+                let mut out = lines.next().unwrap_or("").trim().to_string();
+                if let Some(second) = lines.next() {
+                    out.push('\n');
+                    out.push_str(second.trim());
+                }
+                if out.chars().count() > 160 {
+                    out = out.chars().take(160).collect::<String>() + "…";
+                }
+                out
+            };
+            list = list.child(
+                div()
+                    .id(("clip", i))
+                    .p(px(12.))
+                    .flex()
+                    .gap(px(8.))
+                    .items_start()
+                    .rounded(px(6.))
+                    .bg(t.card)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .max_h(px(44.))
+                            .overflow_hidden()
+                            .child(shown),
+                    )
+                    .child(
+                        div()
+                            .id(("clip-del", i))
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(hover))
+                            .child(glyph("delete", 13., t.text_muted))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if i < this.clips.len() {
+                                    this.clips.remove(i);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| this.paste_clip(i, w, cx))),
+            );
+        }
+        div()
+            .id("clipboard")
+            .absolute()
+            .right(px(12.))
+            .bottom(px(TASKBAR + 12.))
+            .w(px(360.))
+            .h(px(460.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(t.flyout)
+            .border_1()
+            .border_color(t.stroke_strong)
+            .shadow(shadow(t, 16., 40.))
+            .occlude()
+            .child(self.frost(
+                self.viewport.width - px(372.),
+                px(TASKBAR + 12.),
+                t.flyout,
+                cx,
+            ))
+            .child(
+                div()
+                    .relative()
+                    .px(px(16.))
+                    .pt(px(14.))
+                    .pb(px(6.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Clipboard"),
+                    )
+                    .when(on, |d| {
+                        d.child(
+                            ui::tool_button("clip-off", "close", "Turn off", t, true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    crate::app::update_settings(cx, |s| {
+                                        s.clipboard_history = false
+                                    });
+                                    this.clips.clear();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+                    .when(!self.clips.is_empty(), |d| {
+                        d.child(
+                            ui::tool_button("clip-clear", "delete", "Clear all", t, true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.clips.clear();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list),
+            )
+            .child(
+                div()
+                    .relative()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .text_size(px(11.))
+                    .text_color(t.text_muted)
+                    .child("Kept only while Fenestra is open. Pick one to paste it."),
+            )
     }
 
     /// Checks whether the Recycle Bin has anything in it, for its icon.
@@ -1039,6 +1347,16 @@ impl Desktop {
                 let e = cx.new(|cx| crate::apps::web::Browser::new(app, target, window, cx));
                 let f = e.focus_handle(cx);
                 (e.into(), f, title.into())
+            }
+            Launch::Events(source) => {
+                let e = cx.new(|cx| crate::apps::events::EventViewer::new(app, source, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Event Viewer".into())
+            }
+            Launch::Scheduler => {
+                let e = cx.new(|cx| crate::apps::scheduler::Scheduler::new(app, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Task Scheduler".into())
             }
         };
         let area = self.area();
@@ -1554,6 +1872,7 @@ impl Desktop {
         let lower = q.to_lowercase();
         let mut out: Vec<(SharedString, Launch, &'static str)> = AppKind::PINNED
             .iter()
+            .chain(AppKind::MORE.iter())
             .filter(|k| k.name().to_lowercase().contains(&lower) || alias_match(**k, &lower))
             .map(|k| (k.name().into(), Launch::of(*k), k.icon()))
             .collect();
@@ -2430,6 +2749,23 @@ fn alias_match(kind: AppKind, q: &str) -> bool {
             "url",
             "nginx",
         ],
+        AppKind::Events => &[
+            "events",
+            "logs",
+            "journal",
+            "journalctl",
+            "syslog",
+            "errors",
+            "event viewer",
+        ],
+        AppKind::Scheduler => &[
+            "cron",
+            "crontab",
+            "schedule",
+            "timer",
+            "jobs",
+            "task scheduler",
+        ],
         _ => &[],
     };
     words.iter().any(|w| w.starts_with(q) || q.starts_with(w))
@@ -2543,6 +2879,7 @@ impl Render for Desktop {
                 cx.listener(|this, _: &TalkToAssistant, w, cx| this.talk_to_assistant(w, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowDesktop, w, cx| this.show_desktop(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowClipboard, w, cx| this.show_clipboard(w, cx)))
             .on_action(cx.listener(|this, _: &SnapLeft, w, cx| this.snap_key(SnapDir::Left, w, cx)))
             .on_action(
                 cx.listener(|this, _: &SnapRight, w, cx| this.snap_key(SnapDir::Right, w, cx)),
@@ -2698,6 +3035,11 @@ impl Render for Desktop {
                     .child(self.render_calendar(&t, cx))
                     .child(self.render_notices(&t, cx)),
                 "cal-rise",
+                gen,
+            )),
+            Flyout::Clipboard => root.child(rise(
+                layer().child(self.render_clipboard(&t, cx)),
+                "clip-rise",
                 gen,
             )),
             Flyout::None => root,
@@ -3522,16 +3864,14 @@ impl Desktop {
                 ("Store".into(), "store", Launch::Store),
                 ("Settings".into(), "settings", Launch::Settings(None)),
                 ("Notepad".into(), "notepad", Launch::Notepad(None)),
+                ("Event Viewer".into(), "events", Launch::Events(None)),
+                ("Task Scheduler".into(), "scheduler", Launch::Scheduler),
                 (
                     "This Server".into(),
                     "server",
                     Launch::Explorer(Some("/".into())),
                 ),
-                (
-                    "Logs".into(),
-                    "file-log",
-                    Launch::Explorer(Some("/var/log".into())),
-                ),
+                ("Logs".into(), "file-log", Launch::Events(None)),
                 (
                     "Services".into(),
                     "system",

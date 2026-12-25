@@ -17,6 +17,9 @@ code, so more than one front end can use it.
 | `extras` | The Recycle Bin (freedesktop Trash), archive actions on a `Server`, and the Store's apt queries. |
 | `ai` | The agent behind the Claude app and the assistant: the Messages API through the official `anthropic` crate, eleven tools that run over SSH, an approval step for anything that changes the server, and, for the assistant, desktop tools, a mood note and a hand-off to Claude Code. |
 | `voice` | OpenAI speech: Whisper transcription and spoken replies (`gpt-4o-mini-tts`), a tone that follows the person's mood, and text cleanup for speech. |
+| `events` | Event Viewer's queries: one `journalctl -o json` command per view (level, time, log, program, search) and its parser. Run with `exec_admin`; read-only. |
+| `schedule` | Task Scheduler: reads and edits the user's crontab (a `# fenestra-task:` line names a task, `#off# ` pauses it), writes it back only if its SHA-256 still matches, and lists systemd timers and system cron jobs. |
+| `update` | The in-app updater: finds the latest GitHub release, downloads from GitHub only, checks size and SHA-256, and swaps the app in with a roll-back. |
 | `claude_code` | Finds or installs Claude Code on the server and drives `claude -p` in stream-JSON mode over an SSH channel, answering its permission requests. |
 | `Engine` | A small Tokio runtime. A front end hands it a future and awaits the answer on its own executor. |
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- **Event Viewer:** the server's logs in one place, like Windows' Event Viewer. An overview counts critical events, errors and warnings from the last day and lists the latest errors. Filter by level, time, log (System or Security) and program, search the messages, follow new events live, and open a service in Task Manager from its event.
+- **Task Scheduler:** add timed jobs with a name, a command and a schedule (every few minutes, hourly, daily, weekly, monthly, at startup or a cron line), then pause, resume, run now or delete them. Each change asks first and won't overwrite a schedule someone else changed meanwhile. The server's own timers and cron jobs are listed too, and History opens cron's events.
+- **Clipboard history (Win+V or Ctrl+Alt+V):** the last 25 pieces of text you copied, to paste again into any Fenestra window, Terminal and Windows programs included. It's off until you turn it on, and kept only in memory.
+- Start's Logs link opens Event Viewer, and Start search finds both new apps by words like "logs", "journal", "cron" or "schedule".
+
 ## 0.7.0
 
 - Updates inside the app: Fenestra checks GitHub for a newer version when it starts and twice a day. When there is one, an Update button appears in the taskbar and on the sign-in screen, and Check for Updates… is in the Mac app menu. Nothing downloads until you press Update. Fenestra then downloads the new version from GitHub, checks its size and SHA-256 checksum, puts it in place of the old one and opens again. If anything goes wrong, the old version stays as it was.

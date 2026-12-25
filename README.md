@@ -134,6 +134,20 @@ serves for that release, not who built it. Set `FENESTRA_NO_UPDATE_CHECK=1` to t
 - **Services:** every systemd service with status and startup type. Start, stop, restart, or read its log.
 - **Users:** who is signed in and from where.
 
+### Event Viewer
+The server's system journal, laid out like Windows' Event Viewer. **Overview** counts critical events, errors and
+warnings from the last day and lists the latest errors. **All events**, **System** (the kernel and systemd) and
+**Security** (sign-ins and sudo) filter by level and time, search the messages, and follow new events live. Pick any
+program or service on the left to see only its events. Reading the journal asks for admin rights once; nothing here
+changes the server.
+
+### Task Scheduler
+**Your tasks** are your cron jobs. Add one with a name, a command and a schedule (every few minutes, hourly, daily,
+weekly, monthly, at startup, or your own cron line), then pause, resume, run it now in Terminal, or delete it. Every
+change asks first, and Fenestra only writes your crontab if nobody changed it since it was read. **Server tasks** shows
+the server's systemd timers and system cron jobs, without changing them. **History** opens cron's events in Event
+Viewer.
+
 ### Settings
 - **System:** server name (rename it), Ubuntu version, processor, RAM, kernel, host key.
 - **Storage**, **Network & internet**, **Apps** (installed packages), **Accounts**, **Time & language**.
@@ -260,6 +274,7 @@ Add an OpenAI API key in Settings > AI assistant, then press the mic or **Ctrl+S
 | Win+Left/Right/Up/Down (or Ctrl+Alt+arrows) | Snap left or right, maximize, restore or minimize |
 | Win+D (or Ctrl+Alt+D) | Show the desktop, and press again to bring the windows back |
 | Win+E, Win+I (or Ctrl+Alt+I) | File Explorer, Settings |
+| Win+V (or Ctrl+Alt+V) | Clipboard history: text you copied, to paste again. Off until you turn it on, kept in memory only |
 | F11 | Full screen |
 | F2, Delete, Shift+Delete, Ctrl+C/X/V, Ctrl+A | Rename, move to the Recycle Bin, delete for good, copy, cut, paste, select all (File Explorer) |
 | Arrows, Home, End, Backspace, Alt+Up | Move through files, go back, go up a folder (File Explorer) |
@@ -297,7 +312,8 @@ The icons, wallpapers and README diagrams are made by `tools/make_art.py` and `t
 
 ```
 crates/fenestra-core   The engine: SSH, SFTP, shells, host keys, parsers, terminal state, archives, the
-                       Recycle Bin, apt, Wine, streamed screens, web app discovery, port forwarding, the Claude
+                       Recycle Bin, apt, Wine, streamed screens, web app discovery, port forwarding, the journal,
+                       cron, the Claude
                        agent and the Claude Code protocol. No UI code.
 crates/fenestra-app    The GPUI desktop: sign-in, windows, taskbar, Start and the apps.
 tools/                 Scripts that draw the art, and a Claude Code stand-in for tests.

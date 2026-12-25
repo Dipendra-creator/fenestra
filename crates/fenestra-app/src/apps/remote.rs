@@ -388,6 +388,26 @@ impl RemoteScreen {
         }
     }
 
+    /// Types this computer's clipboard text into the program.
+    fn paste(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.proc.is_none() {
+            return false;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return false;
+        };
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.send(Input::Key("Return".into()));
+            }
+            let line = line.trim_end_matches('\r');
+            if !line.is_empty() {
+                self.send(Input::Type(line.to_string()));
+            }
+        }
+        true
+    }
+
     fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.proc.is_none() {
             return;
@@ -395,20 +415,9 @@ impl RemoteScreen {
         let k = &e.keystroke;
         let m = k.modifiers;
         // Paste from this computer's clipboard, typed into the program.
-        if (m.control || m.platform) && !m.alt && k.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                for (i, line) in text.split('\n').enumerate() {
-                    if i > 0 {
-                        self.send(Input::Key("Return".into()));
-                    }
-                    let line = line.trim_end_matches('\r');
-                    if !line.is_empty() {
-                        self.send(Input::Type(line.to_string()));
-                    }
-                }
-                cx.stop_propagation();
-                return;
-            }
+        if (m.control || m.platform) && !m.alt && k.key == "v" && self.paste(cx) {
+            cx.stop_propagation();
+            return;
         }
         let chord = m.control || m.alt || m.platform;
         if !chord {
@@ -499,6 +508,9 @@ impl Render for RemoteScreen {
         div()
             .id("remote-screen")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::text_input::Paste, _, cx| {
+                this.paste(cx);
+            }))
             .size_full()
             .relative()
             .overflow_hidden()

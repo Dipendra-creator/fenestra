@@ -723,3 +723,89 @@ fn shows_a_page_from_the_server() {
         s.disconnect().await;
     });
 }
+
+#[test]
+fn scheduled_tasks_round_trip() {
+    use fenestra_core::schedule::{self, When};
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        let original = s.exec(schedule::read_command()).await.unwrap().stdout;
+        if original.trim() == "nocron" {
+            return;
+        }
+        let fp = schedule::fingerprint(&original);
+        let new = schedule::add(
+            &original,
+            "Fenestra test",
+            &When::Daily { hour: 4, minute: 7 },
+            "echo 100% done",
+        )
+        .unwrap();
+        let out = s
+            .exec_input(&schedule::write_command(&fp), new.as_bytes())
+            .await
+            .unwrap();
+        assert!(!out.stdout.contains("changed"), "{out:?}");
+        let now = s.exec(schedule::read_command()).await.unwrap().stdout;
+        let jobs = schedule::parse_crontab(&now);
+        let job = jobs
+            .iter()
+            .find(|j| j.name == "Fenestra test")
+            .expect("added");
+        assert_eq!(job.command, "echo 100% done");
+        assert_eq!(job.when, When::Daily { hour: 4, minute: 7 });
+        // A write based on the old copy is refused.
+        let stale = s
+            .exec_input(&schedule::write_command(&fp), b"")
+            .await
+            .unwrap();
+        assert!(stale.stdout.contains("changed"));
+        // Put it back as it was.
+        let restore = if original.is_empty() {
+            s.exec("crontab -r").await.unwrap()
+        } else {
+            s.exec_input(
+                &schedule::write_command(&schedule::fingerprint(&now)),
+                original.as_bytes(),
+            )
+            .await
+            .unwrap()
+        };
+        assert!(restore.ok(), "{restore:?}");
+        let back = s.exec(schedule::read_command()).await.unwrap().stdout;
+        assert_eq!(back, original);
+        s.disconnect().await;
+    });
+}
+
+#[test]
+fn reads_the_journal() {
+    use fenestra_core::events;
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        if let (Some(pw), Ok(_)) = (&t.password, std::env::var("FENESTRA_TEST_SUDO")) {
+            s.set_sudo_password(pw).await.unwrap();
+        }
+        let sum = s.exec_admin(&events::summary_command(), false).await;
+        let Ok(sum) = sum else { return };
+        let sum = events::parse_summary(&sum.stdout);
+        if !sum.has_journal {
+            return;
+        }
+        let out = s
+            .exec_admin(&events::command(&events::Query::default()), false)
+            .await
+            .unwrap();
+        let list = events::parse(&out.stdout);
+        assert!(!list.is_empty(), "{}", out.stdout);
+        assert!(
+            list.windows(2).all(|w| w[0].micros >= w[1].micros),
+            "newest first"
+        );
+        s.disconnect().await;
+    });
+}

@@ -420,6 +420,7 @@ impl Render for TerminalApp {
             .id("terminal")
             .key_context("Terminal")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::text_input::Paste, _, cx| this.paste(cx)))
             .size_full()
             .relative()
             .bg(gpui::rgb(BG))
