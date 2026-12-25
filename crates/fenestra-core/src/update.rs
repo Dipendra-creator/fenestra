@@ -161,15 +161,25 @@ fn client() -> anyhow::Result<reqwest::Client> {
 /// The newest published release on GitHub.
 pub async fn latest() -> anyhow::Result<Release> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let res = client()?
+    let mut req = client()?
         .get(url)
         .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .context("Couldn't reach GitHub")?;
-    if !res.status().is_success() {
-        bail!("GitHub answered {}", res.status());
+        .timeout(Duration::from_secs(20));
+    // GitHub allows 60 unsigned checks an hour per network. Shared machines,
+    // like CI runners, can pass a token to get past that; it goes to
+    // api.github.com only.
+    if let Ok(token) = std::env::var("FENESTRA_GITHUB_TOKEN") {
+        if !token.trim().is_empty() {
+            req = req.bearer_auth(token.trim());
+        }
+    }
+    let res = req.send().await.context("Couldn't reach GitHub")?;
+    let status = res.status();
+    if status.as_u16() == 403 || status.as_u16() == 429 {
+        bail!("GitHub is limiting update checks from this network for now. Try again in an hour.");
+    }
+    if !status.is_success() {
+        bail!("GitHub answered {status}");
     }
     parse_release(&res.text().await?)
 }

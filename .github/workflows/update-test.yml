@@ -11,6 +11,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Runners share addresses, so unsigned GitHub API calls hit the hourly limit.
+  FENESTRA_GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   macos:
@@ -31,7 +33,7 @@ jobs:
         run: |
           APP="$RUNNER_TEMP/apps/Fenestra.app"
           "$APP/Contents/MacOS/fenestra" --version
-          LATEST=$(curl -fsSL https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+          LATEST=$(curl -fsSL -H "Authorization: Bearer $FENESTRA_GITHUB_TOKEN" https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
           "$APP/Contents/MacOS/fenestra" --update-now
           GOT=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString)
           echo "now $GOT, latest $LATEST"
@@ -95,7 +97,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/app"
           cp target/release/fenestra "$RUNNER_TEMP/app/"
           "$RUNNER_TEMP/app/fenestra" --version
-          LATEST=$(curl -fsSL https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+          LATEST=$(curl -fsSL -H "Authorization: Bearer $FENESTRA_GITHUB_TOKEN" https://api.github.com/repos/${{ github.repository }}/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
           "$RUNNER_TEMP/app/fenestra" --update-now
           "$RUNNER_TEMP/app/fenestra" --version | grep -q "$LATEST"
           ls -la "$RUNNER_TEMP/app"
@@ -114,7 +116,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/app"
           cp target/release/fenestra.exe "$RUNNER_TEMP/app/"
           "$RUNNER_TEMP/app/fenestra.exe" --version
-          LATEST=$(curl -fsSL https://api.github.com/repos/${{ github.repository }}/releases/latest | python -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+          LATEST=$(curl -fsSL -H "Authorization: Bearer $FENESTRA_GITHUB_TOKEN" https://api.github.com/repos/${{ github.repository }}/releases/latest | python -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
           "$RUNNER_TEMP/app/fenestra.exe" --update-now
           "$RUNNER_TEMP/app/fenestra.exe" --version | grep -q "$LATEST"
           ls -la "$RUNNER_TEMP/app"
