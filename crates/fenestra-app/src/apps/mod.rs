@@ -1,6 +1,8 @@
 //! The apps that open in desktop windows.
 
 pub mod claude;
+pub mod cleanup;
+pub mod containers;
 pub mod events;
 pub mod exe;
 pub mod explorer;

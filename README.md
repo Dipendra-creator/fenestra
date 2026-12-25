@@ -148,6 +148,17 @@ change asks first, and Fenestra only writes your crontab if nobody changed it si
 the server's systemd timers and system cron jobs, without changing them. **History** opens cron's events in Event
 Viewer.
 
+### Containers
+Every Docker container with its image, status, CPU and memory. Start, stop, restart or remove one (each asks
+first; remove only works on a stopped container), read its logs, open a shell inside it in Terminal, or open the page
+it serves. When your user can't reach Docker directly, Fenestra asks for the sudo password.
+
+### Disk Cleanup
+**Clean up** measures what can go: apt's downloaded packages, the system journal beyond its newest 200 MB, old
+rotated logs, unused Docker images and build cache, and your own cache folder. Tick what to remove and Fenestra asks
+before deleting. **Folder sizes** shows which folders take the most space, biggest first, and lets you click into
+them or open one in File Explorer.
+
 ### Settings
 - **System:** server name (rename it), Ubuntu version, processor, RAM, kernel, host key.
 - **Storage**, **Network & internet**, **Apps** (installed packages), **Accounts**, **Time & language**.
@@ -313,7 +324,7 @@ The icons, wallpapers and README diagrams are made by `tools/make_art.py` and `t
 ```
 crates/fenestra-core   The engine: SSH, SFTP, shells, host keys, parsers, terminal state, archives, the
                        Recycle Bin, apt, Wine, streamed screens, web app discovery, port forwarding, the journal,
-                       cron, the Claude
+                       cron, Docker, disk cleanup, the Claude
                        agent and the Claude Code protocol. No UI code.
 crates/fenestra-app    The GPUI desktop: sign-in, windows, taskbar, Start and the apps.
 tools/                 Scripts that draw the art, and a Claude Code stand-in for tests.

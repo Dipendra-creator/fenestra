@@ -8,6 +8,8 @@
 pub mod ai;
 pub mod archive;
 pub mod claude_code;
+pub mod cleanup;
+pub mod containers;
 pub mod events;
 pub mod extras;
 pub mod parse;

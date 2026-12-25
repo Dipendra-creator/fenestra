@@ -19,6 +19,8 @@ code, so more than one front end can use it.
 | `voice` | OpenAI speech: Whisper transcription and spoken replies (`gpt-4o-mini-tts`), a tone that follows the person's mood, and text cleanup for speech. |
 | `events` | Event Viewer's queries: one `journalctl -o json` command per view (level, time, log, program, search) and its parser. Run with `exec_admin`; read-only. |
 | `schedule` | Task Scheduler: reads and edits the user's crontab (a `# fenestra-task:` line names a task, `#off# ` pauses it), writes it back only if its SHA-256 still matches, and lists systemd timers and system cron jobs. |
+| `containers` | Docker: `docker ps`/`stats` as JSON, start, stop, restart, remove (stopped only), logs and a shell command, with container names checked before they reach a command. |
+| `cleanup` | Disk Cleanup: measures caches and old logs, the fixed command that cleans each, and folder sizes with `du -x`. |
 | `update` | The in-app updater: finds the latest GitHub release, downloads from GitHub only, checks size and SHA-256, and swaps the app in with a roll-back. |
 | `claude_code` | Finds or installs Claude Code on the server and drives `claude -p` in stream-JSON mode over an SSH channel, answering its permission requests. |
 | `Engine` | A small Tokio runtime. A front end hands it a future and awaits the answer on its own executor. |

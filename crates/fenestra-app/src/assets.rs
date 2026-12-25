@@ -282,6 +282,8 @@ bundled! {
     "panel" => "../assets/icons/panel.png",
     "events" => "../assets/icons/events.png",
     "scheduler" => "../assets/icons/scheduler.png",
+    "containers" => "../assets/icons/containers.png",
+    "cleanup" => "../assets/icons/cleanup.png",
     "server" => "../assets/icons/server.png",
     "settings" => "../assets/icons/settings.png",
     "system" => "../assets/icons/system.png",

@@ -147,6 +147,18 @@ ICON_SVG = {
 <rect x="15" y="6" width="4" height="9" rx="2" fill="#4b5d76"/><rect x="37" y="6" width="4" height="9" rx="2" fill="#4b5d76"/>''' + "".join(f'<rect x="{12 + c * 9}" y="{27 + r * 8}" width="5" height="4" rx="1" fill="#b8c6da"/>' for r in range(3) for c in range(4)) + '''
 <circle cx="46" cy="46" r="13" fill="url(#sk)" stroke="#2563eb" stroke-width="2.5"/>
 <path d="M46 39v8l5 3" fill="none" stroke="#2563eb" stroke-width="2.6" stroke-linecap="round"/>''',
+    # Containers: a stack of shipping containers.
+    "containers": f'''<defs>{grad("ca", "#38bdf8", "#0369a1")}{grad("cb2", "#34d399", "#047857")}{grad("cc", "#fbbf24", "#b45309")}</defs>
+<rect x="8" y="38" width="48" height="16" rx="2.5" fill="url(#ca)"/>
+<rect x="14" y="21" width="36" height="16" rx="2.5" fill="url(#cb2)"/>
+<rect x="20" y="6" width="24" height="14" rx="2.5" fill="url(#cc)"/>''' + "".join(f'<rect x="{12 + i * 7}" y="41" width="2.2" height="10" rx="1.1" fill="#e0f2fe" opacity=".85"/>' for i in range(6)) + "".join(f'<rect x="{18 + i * 7}" y="24" width="2.2" height="10" rx="1.1" fill="#d1fae5" opacity=".85"/>' for i in range(4)) + "".join(f'<rect x="{24 + i * 6}" y="9" width="2.2" height="8" rx="1.1" fill="#fef3c7" opacity=".9"/>' for i in range(3)),
+    # Disk Cleanup: a drive with a broom sweeping sparkles.
+    "cleanup": f'''<defs>{grad("dk", "#e2e8f0", "#94a3b8")}{grad("br", "#fcd34d", "#d97706")}</defs>
+<rect x="6" y="30" width="44" height="20" rx="4" fill="url(#dk)" stroke="#64748b" stroke-width="1.5"/>
+<circle cx="42" cy="40" r="2.6" fill="#22c55e"/><rect x="12" y="38" width="20" height="4" rx="2" fill="#64748b"/>
+<path d="M54 6L38 30" stroke="#92400e" stroke-width="3.5" stroke-linecap="round"/>
+<path d="M34 26l10 6-4 9-12-6z" fill="url(#br)" stroke="#b45309" stroke-width="1.2" stroke-linejoin="round"/>
+<path d="M14 14l1.6 4 4 1.6-4 1.6-1.6 4-1.6-4-4-1.6 4-1.6z" fill="#38bdf8"/><path d="M26 6l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z" fill="#a78bfa"/>''',
     # File list icons.
     # Recycle bin: a ribbed bin, with papers in it when full.
     "recycle-empty": f'''<defs>{grad("re", "#dfe7f2", "#a9b8cc")}{grad("rl", "#f2f6fb", "#c6d2e2")}</defs>

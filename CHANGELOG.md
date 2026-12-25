@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+
+- **Containers:** see every Docker container with its image, status, CPU, memory and ports. Start, stop, restart or remove one, each after a confirm (remove only takes a stopped container), read its logs, open a shell inside it in Terminal, or open the page it serves in a Fenestra window. Fenestra asks for the sudo password when your user can't reach Docker directly.
+- **Disk Cleanup:** measures apt's downloaded packages, the system journal beyond its newest 200 MB, old rotated logs, unused Docker images and build cache, and your cache folder, and removes what you tick after asking. Folder sizes shows the biggest folders first, so you can click down to what fills the disk.
+- Start search lists apps whose name matches before apps found by another word, so "disk" finds Disk Cleanup first.
+
 ## 0.8.0
 
 - **Event Viewer:** the server's logs in one place, like Windows' Event Viewer. An overview counts critical events, errors and warnings from the last day and lists the latest errors. Filter by level, time, log (System or Security) and program, search the messages, follow new events live, and open a service in Task Manager from its event.

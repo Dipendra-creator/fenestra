@@ -809,3 +809,24 @@ fn reads_the_journal() {
         s.disconnect().await;
     });
 }
+
+#[test]
+fn measures_folders_and_lists_containers() {
+    use fenestra_core::{cleanup, containers};
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        let home = s.exec("printf %s \"$HOME\"").await.unwrap().stdout;
+        let out = s.exec(&cleanup::sizes_command(&home)).await.unwrap();
+        let (total, list) = cleanup::parse_sizes(&out.stdout, &home);
+        assert!(total > 0, "{}", out.stdout);
+        assert!(list.iter().all(|f| f.bytes <= total));
+        let cache = s.exec(cleanup::user_cache_command()).await.unwrap();
+        assert!(cache.stdout.starts_with("cache"));
+        // Docker may be missing or out of reach; the listing still parses.
+        let out = s.exec(containers::list_command()).await.unwrap();
+        let _ = containers::parse_list(&out.stdout);
+        s.disconnect().await;
+    });
+}

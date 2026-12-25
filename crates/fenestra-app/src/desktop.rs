@@ -115,6 +115,10 @@ pub enum AppKind {
     Events,
     /// Timed jobs (cron and systemd timers).
     Scheduler,
+    /// Docker containers.
+    Containers,
+    /// Free space and folder sizes.
+    Cleanup,
 }
 
 impl AppKind {
@@ -134,6 +138,8 @@ impl AppKind {
             AppKind::Browser => "Web page",
             AppKind::Events => "Event Viewer",
             AppKind::Scheduler => "Task Scheduler",
+            AppKind::Containers => "Containers",
+            AppKind::Cleanup => "Disk Cleanup",
         }
     }
 
@@ -153,6 +159,8 @@ impl AppKind {
             AppKind::Browser => "web",
             AppKind::Events => "events",
             AppKind::Scheduler => "scheduler",
+            AppKind::Containers => "containers",
+            AppKind::Cleanup => "cleanup",
         }
     }
 
@@ -172,6 +180,8 @@ impl AppKind {
             AppKind::Browser => (1200., 800.),
             AppKind::Events => (1120., 720.),
             AppKind::Scheduler => (1080., 680.),
+            AppKind::Containers => (1100., 680.),
+            AppKind::Cleanup => (980., 680.),
         };
         size(px(w), px(h))
     }
@@ -185,6 +195,8 @@ impl AppKind {
                 | AppKind::Claude
                 | AppKind::WebApps
                 | AppKind::Scheduler
+                | AppKind::Containers
+                | AppKind::Cleanup
         )
     }
 
@@ -197,7 +209,12 @@ impl AppKind {
     }
 
     /// In Start and search, but not pinned to the taskbar.
-    pub const MORE: [AppKind; 2] = [AppKind::Events, AppKind::Scheduler];
+    pub const MORE: [AppKind; 4] = [
+        AppKind::Events,
+        AppKind::Scheduler,
+        AppKind::Containers,
+        AppKind::Cleanup,
+    ];
 
     pub const PINNED: [AppKind; 8] = [
         AppKind::Explorer,
@@ -236,6 +253,8 @@ pub enum Launch {
     /// Event Viewer, showing one program's events when given.
     Events(Option<String>),
     Scheduler,
+    Containers,
+    Cleanup,
 }
 
 impl Launch {
@@ -255,6 +274,8 @@ impl Launch {
             Launch::Web(_) => AppKind::Browser,
             Launch::Events(_) => AppKind::Events,
             Launch::Scheduler => AppKind::Scheduler,
+            Launch::Containers => AppKind::Containers,
+            Launch::Cleanup => AppKind::Cleanup,
         }
     }
 
@@ -276,6 +297,8 @@ impl Launch {
             AppKind::WebApps | AppKind::Browser => Launch::WebApps,
             AppKind::Events => Launch::Events(None),
             AppKind::Scheduler => Launch::Scheduler,
+            AppKind::Containers => Launch::Containers,
+            AppKind::Cleanup => Launch::Cleanup,
         }
     }
 }
@@ -1358,6 +1381,16 @@ impl Desktop {
                 let f = e.focus_handle(cx);
                 (e.into(), f, "Task Scheduler".into())
             }
+            Launch::Containers => {
+                let e = cx.new(|cx| crate::apps::containers::Containers::new(app, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Containers".into())
+            }
+            Launch::Cleanup => {
+                let e = cx.new(|cx| crate::apps::cleanup::Cleanup::new(app, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Disk Cleanup".into())
+            }
         };
         let area = self.area();
         let mut sz = kind.default_size();
@@ -1870,10 +1903,15 @@ impl Desktop {
             return Vec::new();
         }
         let lower = q.to_lowercase();
-        let mut out: Vec<(SharedString, Launch, &'static str)> = AppKind::PINNED
-            .iter()
-            .chain(AppKind::MORE.iter())
-            .filter(|k| k.name().to_lowercase().contains(&lower) || alias_match(**k, &lower))
+        // Apps whose name matches come before apps found by another word.
+        let kinds = || AppKind::PINNED.iter().chain(AppKind::MORE.iter());
+        let by_name = |k: &&AppKind| {
+            let name = k.name().to_lowercase();
+            name.contains(&lower) || lower.contains(&name)
+        };
+        let mut out: Vec<(SharedString, Launch, &'static str)> = kinds()
+            .filter(by_name)
+            .chain(kinds().filter(|k| !by_name(k) && alias_match(**k, &lower)))
             .map(|k| (k.name().into(), Launch::of(*k), k.icon()))
             .collect();
         if q.starts_with('/') || q.starts_with('~') {
@@ -2765,6 +2803,16 @@ fn alias_match(kind: AppKind, q: &str) -> bool {
             "timer",
             "jobs",
             "task scheduler",
+        ],
+        AppKind::Containers => &["docker", "container", "compose", "images"],
+        AppKind::Cleanup => &[
+            "disk",
+            "space",
+            "storage",
+            "clean",
+            "du",
+            "free space",
+            "folder size",
         ],
         _ => &[],
     };
@@ -3866,6 +3914,8 @@ impl Desktop {
                 ("Notepad".into(), "notepad", Launch::Notepad(None)),
                 ("Event Viewer".into(), "events", Launch::Events(None)),
                 ("Task Scheduler".into(), "scheduler", Launch::Scheduler),
+                ("Containers".into(), "containers", Launch::Containers),
+                ("Disk Cleanup".into(), "cleanup", Launch::Cleanup),
                 (
                     "This Server".into(),
                     "server",
