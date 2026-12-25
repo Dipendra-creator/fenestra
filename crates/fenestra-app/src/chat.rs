@@ -10,21 +10,21 @@ use gpui::{
 
 use crate::ui::glyph;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ToolState {
     Running,
     Done,
     Failed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AskState {
     Waiting,
     Allowed,
     Denied,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum ChatItem {
     User(String),
     Reply(String),
@@ -288,6 +288,19 @@ fn inline(s: &str, p: Palette, _mono: &'static str) -> StyledText {
     StyledText::new(SharedString::from(out)).with_highlights(hl)
 }
 
+/// Claude's spark, turning and breathing while Claude works on a reply.
+pub fn thinking_spark(color: Rgba, size: f32) -> impl IntoElement {
+    glyph("spark", size, color).with_animation(
+        "spark",
+        Animation::new(Duration::from_millis(2400)).repeat(),
+        move |g, delta| {
+            let turn = delta * std::f32::consts::TAU;
+            g.with_transformation(gpui::Transformation::rotate(gpui::radians(turn)))
+                .opacity(0.65 + 0.35 * (turn * 2.0).cos().abs())
+        },
+    )
+}
+
 /// Three dots that pulse while Claude is working.
 pub fn thinking_dots(color: Rgba) -> impl IntoElement {
     div().flex().gap(px(5.)).children((0..3).map(move |i| {
@@ -416,6 +429,32 @@ pub fn transcript<V: 'static>(
                 } => {
                     let key = *key;
                     let waiting = *state == AskState::Waiting;
+                    if !waiting {
+                        // Once answered, an approval shrinks to one quiet
+                        // line, as tool steps do in Claude's app.
+                        let (g, c, word) = if *state == AskState::Allowed {
+                            ("check", p.success, "Allowed")
+                        } else {
+                            ("close", p.muted, "Not allowed")
+                        };
+                        col = col.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(glyph(g, 12., c))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(format!("{word}: {title}")),
+                                ),
+                        );
+                        continue;
+                    }
                     div()
                         .p(px(14.))
                         .flex()

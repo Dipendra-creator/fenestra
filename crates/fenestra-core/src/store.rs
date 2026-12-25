@@ -127,6 +127,16 @@ impl Store {
         self.write("known_hosts.json", &map)
     }
 
+    /// A JSON document a front end keeps, such as saved chats. `name` is
+    /// made safe for a file name.
+    pub fn doc<T: for<'de> Deserialize<'de> + Default>(&self, name: &str) -> T {
+        self.read(&doc_file(name))
+    }
+
+    pub fn save_doc<T: Serialize>(&self, name: &str, value: &T) -> anyhow::Result<()> {
+        self.write(&doc_file(name), value)
+    }
+
     /// Any JSON settings a front end wants to keep.
     pub fn settings<T: for<'de> Deserialize<'de> + Default>(&self) -> T {
         self.read("settings.json")
@@ -135,6 +145,20 @@ impl Store {
     pub fn save_settings<T: Serialize>(&self, settings: &T) -> anyhow::Result<()> {
         self.write("settings.json", settings)
     }
+}
+
+fn doc_file(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{}.json", safe.trim_start_matches('.'))
 }
 
 #[cfg(test)]
@@ -166,6 +190,7 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].last_used, 9);
         let text = std::fs::read_to_string(dir.path().join("servers.json")).unwrap();
+        assert_eq!(doc_file("chats-dev@vm/../x"), "chats-dev@vm_.._x.json");
         assert!(!text.contains("password\":"), "no secrets on disk");
 
         assert_eq!(store.known_host("203.0.113.5", 22), None);

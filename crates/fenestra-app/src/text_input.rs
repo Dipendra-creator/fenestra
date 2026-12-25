@@ -48,6 +48,7 @@ actions!(
         Cut,
         Copy,
         Enter,
+        NewLine,
         Tab,
         Undo,
         Redo,
@@ -91,6 +92,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
         KeyBinding::new("enter", Enter, Some(CONTEXT)),
+        KeyBinding::new("shift-enter", NewLine, Some(CONTEXT)),
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
     ]);
@@ -125,6 +127,8 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     is_selecting: bool,
     multiline: bool,
+    /// Enter sends and Shift+Enter starts a new line, as in chat apps.
+    submit_on_enter: bool,
     read_only: bool,
     mono: bool,
     password: bool,
@@ -167,6 +171,7 @@ impl TextInput {
             marked_range: None,
             is_selecting: false,
             multiline: false,
+            submit_on_enter: false,
             read_only: false,
             mono: false,
             password: false,
@@ -189,6 +194,14 @@ impl TextInput {
     pub fn multiline(mut self, min_lines: usize) -> Self {
         self.multiline = true;
         self.min_lines = min_lines.max(1);
+        self
+    }
+
+    /// A message box that grows with its text: Enter sends, Shift+Enter
+    /// starts a new line.
+    pub fn chat(mut self) -> Self {
+        self.multiline = true;
+        self.submit_on_enter = true;
         self
     }
 
@@ -264,6 +277,13 @@ impl TextInput {
             ix -= 1;
         }
         ix
+    }
+
+    /// Types `text` over the selection, as if pasted.
+    pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.read_only {
+            self.edit(self.selected_range.clone(), text, cx);
+        }
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
@@ -509,8 +529,17 @@ impl TextInput {
         }
         self.edit(self.selected_range.clone(), "", cx)
     }
-    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+    fn new_line(&mut self, _: &NewLine, _: &mut Window, cx: &mut Context<Self>) {
         if self.multiline && !self.read_only {
+            self.edit(self.selected_range.clone(), "\n", cx);
+        } else {
+            cx.propagate();
+        }
+    }
+    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_on_enter {
+            cx.emit(InputEvent::Submit);
+        } else if self.multiline && !self.read_only {
             // Keep the current line's indentation.
             let (_, start) = self.line_of(self.cursor_offset());
             let indent: String = self.content[start..]
@@ -1233,6 +1262,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::new_line))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::escape))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

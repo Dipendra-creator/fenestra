@@ -59,6 +59,17 @@ fn loc(path: &str) -> Loc {
 }
 
 /// Whether a file name is an archive Explorer opens like a folder.
+/// Where a command bar's menu opens: just under the button that was
+/// pressed, as in Windows 11.
+fn below(p: gpui::Point<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    gpui::point(p.x - gpui::px(14.), p.y + gpui::px(20.))
+}
+
+/// Files Windows would run: they open with Wine.
+fn is_windows_program(name: &str) -> bool {
+    name.to_lowercase().ends_with(".exe")
+}
+
 fn is_archive(name: &str) -> bool {
     Format::detect(name).is_some()
 }
@@ -235,6 +246,8 @@ impl Explorer {
             Loc::Folder(p) if p == "/" => "/".to_string(),
             Loc::Folder(p) => file_name(&p).to_string(),
         };
+        let hint = format!("Search {title}");
+        self.search.update(cx, |s, cx| s.set_placeholder(hint, cx));
         self.ctx.set_title(title, cx);
         match loc(&path) {
             Loc::Folder(path) => {
@@ -462,6 +475,8 @@ impl Explorer {
             self.navigate(zip_path(&e.path, ""), cx);
         } else if paths::is_image(&e.name) {
             self.ctx.open(Launch::Photos(e.path.clone()), window, cx);
+        } else if is_windows_program(&e.name) {
+            self.ctx.open(Launch::Exe(e.path.clone()), window, cx);
         } else if paths::is_text_like(&e.name) || e.size < 2 * 1024 * 1024 {
             self.ctx
                 .open(Launch::Notepad(Some(e.path.clone())), window, cx);
@@ -1342,6 +1357,41 @@ impl Explorer {
         cx.notify();
     }
 
+    fn icons_view(&self, cx: &App) -> bool {
+        cx.global::<AppSettings>().explorer_icons
+    }
+
+    /// Arrow keys, Home and End move the selection through the files, and
+    /// Shift extends it, as in Windows' File Explorer.
+    fn move_selection(&mut self, key: &str, extend: bool, cx: &mut Context<Self>) {
+        let rows = self.visible(cx);
+        if rows.is_empty() {
+            return;
+        }
+        let last = rows.len() - 1;
+        let current = rows
+            .iter()
+            .rposition(|r| self.selected.contains(&r.path))
+            .or(self.anchor);
+        let next = match (key, current) {
+            ("home", _) => 0,
+            ("end", _) => last,
+            (_, None) => 0,
+            ("up" | "left", Some(i)) => i.saturating_sub(1),
+            (_, Some(i)) => (i + 1).min(last),
+        };
+        if extend {
+            let a = self.anchor.unwrap_or(current.unwrap_or(next));
+            let (lo, hi) = (a.min(next), a.max(next));
+            self.selected = rows[lo..=hi].iter().map(|r| r.path.clone()).collect();
+        } else {
+            self.selected.clear();
+            self.selected.insert(rows[next].path.clone());
+            self.anchor = Some(next);
+        }
+        cx.notify();
+    }
+
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.renaming.is_some()
             || self.address.is_some()
@@ -1355,7 +1405,15 @@ impl Explorer {
             "delete" => self.delete_or_trash(k.modifiers.shift, window, cx),
             "f2" => self.start_rename(window, cx),
             "f5" => self.refresh(cx),
-            "backspace" => self.go_up(cx),
+            // Windows 11: Backspace goes back, Alt+Up goes up a folder.
+            "backspace" => self.go_back(cx),
+            "up" if k.modifiers.alt => self.go_up(cx),
+            "up" | "down" | "home" | "end" if !k.modifiers.alt => {
+                self.move_selection(&k.key, k.modifiers.shift, cx)
+            }
+            "left" | "right" if !k.modifiers.alt && self.icons_view(cx) => {
+                self.move_selection(&k.key, k.modifiers.shift, cx)
+            }
             "left" if k.modifiers.alt => self.go_back(cx),
             "right" if k.modifiers.alt => self.go_forward(cx),
             "z" if cmd && matches!(self.here(), Loc::Recycle) => self.restore(window, cx),
@@ -1913,102 +1971,203 @@ impl Render for Explorer {
                     )
             }
             Loc::Folder(_) => {
-                let c =
-                    commands
-                        .child(
-                            tool_button("cmd-new", "new-folder", "New folder", &t, true)
-                                .on_click(cx.listener(|this, _, w, cx| this.new_folder(w, cx))),
-                        )
-                        .child(
-                            tool_button("cmd-new-file", "new-file", "New file", &t, true)
-                                .on_click(cx.listener(|this, _, w, cx| this.create(false, w, cx))),
-                        )
-                        .child(sep())
-                        .child(
-                            tool_button("cmd-cut", "cut", "", &t, has_sel)
-                                .on_click(cx.listener(|this, _, _, cx| this.clip(true, cx))),
-                        )
-                        .child(
-                            tool_button("cmd-copy", "copy", "", &t, has_sel)
-                                .on_click(cx.listener(|this, _, _, cx| this.clip(false, cx))),
-                        )
-                        .child(
-                            tool_button("cmd-paste", "paste", "", &t, can_paste)
-                                .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
-                        )
-                        .child(
-                            tool_button("cmd-rename", "rename", "", &t, one)
-                                .on_click(cx.listener(|this, _, w, cx| this.start_rename(w, cx))),
-                        )
-                        .child(tool_button("cmd-delete", "bin", "", &t, has_sel).on_click(
-                            cx.listener(|this, _, w, cx| this.delete_or_trash(false, w, cx)),
-                        ))
-                        .child(sep());
-                let c = if sel_archive {
-                    let f = first_sel.clone().unwrap_or_default();
-                    c.child(
-                        tool_button("cmd-extract", "extract", "Extract all", &t, true).on_click(
-                            cx.listener(move |this, _, _, cx| this.extract_all(f.clone(), cx)),
-                        ),
-                    )
-                } else {
-                    c.child(
-                        tool_button("cmd-zip", "compress", "Compress", &t, has_sel).on_click(
-                            cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                let pos = ev.position();
-                                let this2 = cx.entity().downgrade();
-                                let item = |label: &'static str, f: Format| {
-                                    let this2 = this2.clone();
-                                    MenuItem::new(label, "compress", move |_, cx| {
-                                        let _ = this2.update(cx, |e, cx| e.compress(f, cx));
-                                    })
-                                };
-                                let items = vec![
-                                    item("ZIP file", Format::Zip),
-                                    item("7z file", Format::SevenZip),
-                                    item("TAR.GZ file", Format::TarGz),
-                                    item("TAR.XZ file", Format::TarXz),
-                                ];
-                                this.ctx.menu(pos, items, cx);
-                            }),
-                        ),
-                    )
+                // Laid out like Windows 11's command bar: New, the clipboard
+                // icons, Sort, View, and everything else under "…".
+                let drop = |id: &'static str, g: &'static str, label: &'static str| {
+                    tool_button(id, g, label, &t, true).child(glyph(
+                        "chevron-down",
+                        10.,
+                        t.text_muted,
+                    ))
                 };
-                c.child(sep())
+                let sort = self.sort;
+                commands
+                    .child(drop("cmd-new", "plus", "New").on_click(cx.listener(
+                        |this, ev: &gpui::ClickEvent, _, cx| {
+                            let me = cx.entity().downgrade();
+                            let m2 = me.clone();
+                            let items = vec![
+                                MenuItem::new("Folder", "new-folder", move |w, cx| {
+                                    let _ = me.update(cx, |e, cx| e.new_folder(w, cx));
+                                })
+                                .shortcut("Ctrl+Shift+N"),
+                                MenuItem::new("Text document", "new-file", move |w, cx| {
+                                    let _ = m2.update(cx, |e, cx| e.create(false, w, cx));
+                                }),
+                            ];
+                            this.ctx.menu(below(ev.position()), items, cx);
+                        },
+                    )))
+                    .child(sep())
                     .child(
-                        tool_button("cmd-up", "upload", "Upload", &t, true)
-                            .on_click(cx.listener(|this, _, _, cx| this.upload_dialog(cx))),
+                        tool_button("cmd-cut", "cut", "", &t, has_sel)
+                            .on_click(cx.listener(|this, _, _, cx| this.clip(true, cx))),
                     )
                     .child(
-                        tool_button("cmd-down", "download", "Download", &t, has_sel).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let paths = this.selected_paths();
-                                if !paths.is_empty() {
-                                    download(this.ctx.clone(), paths, cx);
-                                }
-                            }),
+                        tool_button("cmd-copy", "copy", "", &t, has_sel)
+                            .on_click(cx.listener(|this, _, _, cx| this.clip(false, cx))),
+                    )
+                    .child(
+                        tool_button("cmd-paste", "paste", "", &t, can_paste)
+                            .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+                    )
+                    .child(
+                        tool_button("cmd-rename", "rename", "", &t, one)
+                            .on_click(cx.listener(|this, _, w, cx| this.start_rename(w, cx))),
+                    )
+                    .child(
+                        tool_button("cmd-delete", "bin", "", &t, has_sel).on_click(
+                            cx.listener(|this, _, w, cx| this.delete_or_trash(false, w, cx)),
                         ),
+                    )
+                    .child(sep())
+                    .child(drop("cmd-sort", "sort", "Sort").on_click(cx.listener(
+                        move |this, ev: &gpui::ClickEvent, _, cx| {
+                            let me = cx.entity().downgrade();
+                            let by_item = |label: &'static str, by: SortBy| {
+                                let me = me.clone();
+                                MenuItem::new(
+                                    label,
+                                    if sort.0 == by { "check" } else { "" },
+                                    move |_, cx| {
+                                        let _ = me.update(cx, |e, cx| {
+                                            e.sort = (by, e.sort.1);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                            };
+                            let dir_item = |label: &'static str, asc: bool| {
+                                let me = me.clone();
+                                MenuItem::new(
+                                    label,
+                                    if sort.1 == asc { "check" } else { "" },
+                                    move |_, cx| {
+                                        let _ = me.update(cx, |e, cx| {
+                                            e.sort = (e.sort.0, asc);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                            };
+                            let items = vec![
+                                by_item("Name", SortBy::Name),
+                                by_item("Date modified", SortBy::Modified),
+                                by_item("Type", SortBy::Type),
+                                by_item("Size", SortBy::Size),
+                                MenuItem::separator(),
+                                dir_item("Ascending", true),
+                                dir_item("Descending", false),
+                            ];
+                            this.ctx.menu(below(ev.position()), items, cx);
+                        },
+                    )))
+                    .child(drop("cmd-view", "view", "View").on_click(cx.listener(
+                        move |this, ev: &gpui::ClickEvent, _, cx| {
+                            let item = |label: &'static str, icons: bool| {
+                                MenuItem::new(
+                                    label,
+                                    if icons_view == icons { "check" } else { "" },
+                                    move |_, cx| {
+                                        crate::app::update_settings(cx, |s| {
+                                            s.explorer_icons = icons
+                                        })
+                                    },
+                                )
+                            };
+                            let items = vec![item("Large icons", true), item("Details", false)];
+                            this.ctx.menu(below(ev.position()), items, cx);
+                        },
+                    )))
+                    .child(sep())
+                    .child(
+                        tool_button("cmd-more", "more", "", &t, true).on_click(cx.listener(
+                            move |this, ev: &gpui::ClickEvent, _, cx| {
+                                let me = cx.entity().downgrade();
+                                let mut items = Vec::new();
+                                if sel_archive {
+                                    let f = first_sel.clone().unwrap_or_default();
+                                    let m = me.clone();
+                                    items.push(MenuItem::new(
+                                        "Extract all",
+                                        "extract",
+                                        move |_, cx| {
+                                            let _ =
+                                                m.update(cx, |e, cx| e.extract_all(f.clone(), cx));
+                                        },
+                                    ));
+                                } else {
+                                    for (label, f) in [
+                                        ("Compress to ZIP file", Format::Zip),
+                                        ("Compress to 7z file", Format::SevenZip),
+                                        ("Compress to TAR.GZ file", Format::TarGz),
+                                    ] {
+                                        let m = me.clone();
+                                        items.push(
+                                            MenuItem::new(label, "compress", move |_, cx| {
+                                                let _ = m.update(cx, |e, cx| e.compress(f, cx));
+                                            })
+                                            .enabled(has_sel),
+                                        );
+                                    }
+                                }
+                                items.push(MenuItem::separator());
+                                let m = me.clone();
+                                items.push(MenuItem::new(
+                                    "Upload files",
+                                    "upload",
+                                    move |_, cx| {
+                                        let _ = m.update(cx, |e, cx| e.upload_dialog(cx));
+                                    },
+                                ));
+                                let m = me.clone();
+                                items.push(
+                                    MenuItem::new("Download", "download", move |_, cx| {
+                                        let _ = m.update(cx, |e, cx| {
+                                            let paths = e.selected_paths();
+                                            if !paths.is_empty() {
+                                                download(e.ctx.clone(), paths, cx);
+                                            }
+                                        });
+                                    })
+                                    .enabled(has_sel),
+                                );
+                                items.push(MenuItem::separator());
+                                let m = me.clone();
+                                items.push(MenuItem::new(
+                                    "Open in Terminal",
+                                    "terminal",
+                                    move |w, cx| {
+                                        let _ = m.update(cx, |e, cx| e.open_terminal_here(w, cx));
+                                    },
+                                ));
+                                let m = me;
+                                items.push(
+                                    MenuItem::new("Properties", "info", move |w, cx| {
+                                        let _ = m.update(cx, |e, cx| e.properties(w, cx));
+                                    })
+                                    .shortcut("Alt+Enter"),
+                                );
+                                this.ctx.menu(below(ev.position()), items, cx);
+                            },
+                        )),
                     )
             }
         };
+        let in_folder = matches!(here, Loc::Folder(_));
         let commands = commands
-            .child(sep())
-            .child(
-                tool_button(
-                    "cmd-view",
-                    if icons_view { "details" } else { "tiles" },
-                    if icons_view { "Details" } else { "Large icons" },
-                    &t,
-                    true,
-                )
-                .on_click(cx.listener(|_, _, _, cx| {
-                    crate::app::update_settings(cx, |s| s.explorer_icons = !s.explorer_icons)
-                })),
-            )
-            .when(matches!(here, Loc::Folder(_)), |d| {
-                d.child(
-                    tool_button("cmd-term", "terminal", "Open in Terminal", &t, true)
-                        .on_click(cx.listener(|this, _, w, cx| this.open_terminal_here(w, cx))),
+            .when(!in_folder, |d| {
+                d.child(sep()).child(
+                    tool_button(
+                        "cmd-view",
+                        if icons_view { "details" } else { "tiles" },
+                        if icons_view { "Details" } else { "Large icons" },
+                        &t,
+                        true,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::app::update_settings(cx, |s| s.explorer_icons = !s.explorer_icons)
+                    })),
                 )
             })
             .child(div().flex_1())

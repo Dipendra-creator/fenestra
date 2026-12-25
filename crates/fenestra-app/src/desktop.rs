@@ -42,7 +42,13 @@ actions!(
         ToggleAssistant,
         TalkToAssistant,
         SwitchNext,
-        SwitchPrev
+        SwitchPrev,
+        ShowDesktop,
+        SnapLeft,
+        SnapRight,
+        SnapUp,
+        SnapDown,
+        OpenSettings
     ]
 );
 
@@ -64,6 +70,21 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-t", OpenTerminal, Some("Desktop")),
         KeyBinding::new("ctrl-alt-e", OpenExplorer, Some("Desktop")),
         KeyBinding::new("f11", ToggleFullscreen, Some("Desktop")),
+        // Windows' own shortcuts with the Windows key, where the computer
+        // passes it through, and with Ctrl+Alt where it doesn't.
+        KeyBinding::new("super-e", OpenExplorer, Some("Desktop")),
+        KeyBinding::new("super-d", ShowDesktop, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-d", ShowDesktop, Some("Desktop")),
+        KeyBinding::new("super-i", OpenSettings, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-i", OpenSettings, Some("Desktop")),
+        KeyBinding::new("super-left", SnapLeft, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-left", SnapLeft, Some("Desktop")),
+        KeyBinding::new("super-right", SnapRight, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-right", SnapRight, Some("Desktop")),
+        KeyBinding::new("super-up", SnapUp, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-up", SnapUp, Some("Desktop")),
+        KeyBinding::new("super-down", SnapDown, Some("Desktop")),
+        KeyBinding::new("ctrl-alt-down", SnapDown, Some("Desktop")),
     ]);
 }
 
@@ -79,6 +100,8 @@ pub enum AppKind {
     Properties,
     Store,
     Claude,
+    /// A Windows program, run with Wine.
+    Exe,
 }
 
 impl AppKind {
@@ -93,6 +116,7 @@ impl AppKind {
             AppKind::Properties => "Properties",
             AppKind::Store => "Store",
             AppKind::Claude => "Claude",
+            AppKind::Exe => "Windows program",
         }
     }
 
@@ -107,6 +131,7 @@ impl AppKind {
             AppKind::Properties => "file",
             AppKind::Store => "store",
             AppKind::Claude => "claude",
+            AppKind::Exe => "run",
         }
     }
 
@@ -121,6 +146,7 @@ impl AppKind {
             AppKind::Properties => (400., 520.),
             AppKind::Store => (1120., 740.),
             AppKind::Claude => (1100., 760.),
+            AppKind::Exe => (1060., 770.),
         };
         size(px(w), px(h))
     }
@@ -170,6 +196,7 @@ pub enum Launch {
     Properties(String),
     Store,
     Claude,
+    Exe(String),
 }
 
 impl Launch {
@@ -184,6 +211,7 @@ impl Launch {
             Launch::Properties(_) => AppKind::Properties,
             Launch::Store => AppKind::Store,
             Launch::Claude => AppKind::Claude,
+            Launch::Exe(_) => AppKind::Exe,
         }
     }
 
@@ -201,6 +229,7 @@ impl Launch {
             AppKind::Properties => Launch::Explorer(None),
             AppKind::Store => Launch::Store,
             AppKind::Claude => Launch::Claude,
+            AppKind::Exe => Launch::Explorer(None),
         }
     }
 }
@@ -514,6 +543,14 @@ struct Win {
     anim: Option<Anim>,
 }
 
+#[derive(Clone, Copy)]
+enum SnapDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// What happens when a window's animation ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimEnd {
@@ -684,6 +721,11 @@ pub struct Desktop {
     /// The window whose snap layouts are showing, and whether the pointer is
     /// on its maximize button and on the layouts.
     snap_menu: Option<(usize, bool, bool)>,
+    /// After a window snaps to one side: the space left over, offered to
+    /// the other windows, like Windows 11's Snap Assist.
+    snap_assist: Option<(usize, Bounds<Pixels>)>,
+    /// Windows that Show desktop minimized, to bring back on a second press.
+    shown_desktop: Vec<usize>,
     /// The assistant's panel, once opened, and whether it shows.
     assistant: Option<Entity<Assistant>>,
     assistant_open: bool,
@@ -784,6 +826,8 @@ impl Desktop {
             unseen: 0,
             switcher: None,
             snap_menu: None,
+            snap_assist: None,
+            shown_desktop: Vec::new(),
             assistant: None,
             assistant_open: false,
             selected_icon: None,
@@ -946,6 +990,12 @@ impl Desktop {
                 let e = cx.new(|cx| claude::ClaudeApp::new(app, window, cx));
                 let f = e.focus_handle(cx);
                 (e.into(), f, "Claude".into())
+            }
+            Launch::Exe(path) => {
+                let title = fenestra_core::paths::file_name(&path).to_string();
+                let e = cx.new(|cx| crate::apps::exe::ExeApp::new(app, path, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, title.into())
             }
         };
         let area = self.area();
@@ -1310,6 +1360,7 @@ impl Desktop {
                 }
                 Self::glide(w, snap);
             }
+            self.offer_snap_assist(id, snap);
         }
         self.drag = None;
         self.snap = None;
@@ -1317,6 +1368,77 @@ impl Desktop {
     }
 
     // ----- taskbar and Start -----
+
+    /// Right-click on a taskbar button: open another window, or close
+    /// the app's windows, like Windows 11's jump list.
+    fn jump_list(&mut self, kind: AppKind, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let open: Vec<usize> = self
+            .windows
+            .iter()
+            .filter(|w| w.kind == kind && !Self::leaving(w))
+            .map(|w| w.id)
+            .collect();
+        let m = me.clone();
+        let mut items = vec![MenuItem::new(
+            kind.name(),
+            kind.icon(),
+            move |window, cx| {
+                let _ = m.update(cx, |d, cx| d.open(Launch::of(kind), window, cx));
+            },
+        )];
+        if !open.is_empty() {
+            items.push(MenuItem::separator());
+            let label = if open.len() == 1 {
+                "Close window".to_string()
+            } else {
+                format!("Close all {} windows", open.len())
+            };
+            items.push(MenuItem::new(label, "close", move |_, cx| {
+                let _ = me.update(cx, |d, cx| {
+                    for id in &open {
+                        d.close(*id, cx);
+                    }
+                });
+            }));
+        }
+        // Above the taskbar, as Windows shows it.
+        let height = items.len() as f32 * 34. + 20.;
+        let at = point(
+            pos.x - px(20.),
+            self.viewport.height - px(TASKBAR) - px(height) - px(4.),
+        );
+        self.show_menu(at, items, cx);
+    }
+
+    /// Right-click on a title bar: Windows' own window menu.
+    fn system_menu(&mut self, id: usize, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(w) = self.windows.iter().find(|w| w.id == id) else {
+            return;
+        };
+        let maximized = w.maximized;
+        let me = cx.entity().downgrade();
+        let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me);
+        let items = vec![
+            MenuItem::new("Restore", "restore", move |_, cx| {
+                let _ = m1.update(cx, |d, cx| d.toggle_maximize(id, cx));
+            })
+            .enabled(maximized),
+            MenuItem::new("Minimize", "minimize", move |window, cx| {
+                let _ = m2.update(cx, |d, cx| d.minimize(id, window, cx));
+            }),
+            MenuItem::new("Maximize", "maximize", move |_, cx| {
+                let _ = m3.update(cx, |d, cx| d.toggle_maximize(id, cx));
+            })
+            .enabled(!maximized),
+            MenuItem::separator(),
+            MenuItem::new("Close", "close", move |_, cx| {
+                let _ = m4.update(cx, |d, cx| d.close(id, cx));
+            })
+            .shortcut("Alt+F4"),
+        ];
+        self.show_menu(pos, items, cx);
+    }
 
     fn taskbar_click(&mut self, kind: AppKind, window: &mut Window, cx: &mut Context<Self>) {
         self.flyout = Flyout::None;
@@ -1976,7 +2098,208 @@ impl Desktop {
             Self::glide(w, zone);
         }
         self.snap_menu = None;
+        self.offer_snap_assist(id, zone);
         cx.notify();
+    }
+
+    /// When a window takes a full-height column, offers the rest of the
+    /// screen to the other open windows.
+    fn offer_snap_assist(&mut self, id: usize, zone: Bounds<Pixels>) {
+        let a = self.area();
+        let close = |x: Pixels, y: Pixels| (x - y).abs() < px(2.);
+        self.snap_assist = None;
+        if !close(zone.size.height, a.size.height) || zone.size.width >= a.size.width - px(2.) {
+            return;
+        }
+        let others = self.windows.iter().any(|w| w.id != id && !Self::leaving(w));
+        if !others {
+            return;
+        }
+        let rest = if close(zone.origin.x, a.origin.x) {
+            Bounds::new(
+                point(zone.origin.x + zone.size.width, a.origin.y),
+                size(a.size.width - zone.size.width, a.size.height),
+            )
+        } else {
+            Bounds::new(a.origin, size(zone.origin.x - a.origin.x, a.size.height))
+        };
+        if rest.size.width > px(200.) {
+            self.snap_assist = Some((id, rest));
+        }
+    }
+
+    fn assist_pick(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, zone)) = self.snap_assist.take() {
+            if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                if w.restore.is_none() {
+                    w.restore = Some(w.bounds);
+                }
+                w.maximized = false;
+                if w.minimized {
+                    w.bounds = zone;
+                }
+                Self::glide(w, zone);
+            }
+            self.activate(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_snap_assist(
+        &self,
+        snapped: usize,
+        zone: Bounds<Pixels>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_border = t.accent;
+        let cards = self
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| w.id != snapped && !Self::leaving(w))
+            .map(|w| {
+                let id = w.id;
+                div()
+                    .id(("assist", id))
+                    .w(px(200.))
+                    .h(px(140.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(t.layer)
+                    .border_2()
+                    .border_color(t.stroke)
+                    .hover(move |s| s.border_color(hover_border))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(32.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .bg(t.window)
+                            .text_size(px(12.))
+                            .text_color(t.text)
+                            .child(icon(w.kind.icon(), 16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(w.title.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(w.kind.icon(), 48.)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.assist_pick(id, window, cx)
+                    }))
+            });
+        div()
+            .id("snap-assist")
+            .absolute()
+            .left(zone.origin.x)
+            .top(zone.origin.y)
+            .w(zone.size.width)
+            .h(zone.size.height)
+            .p(px(24.))
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .justify_center()
+            .gap(px(16.))
+            .bg(gpui::Rgba {
+                a: 0.82,
+                ..t.window
+            })
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.snap_assist = None;
+                cx.notify();
+            }))
+            .children(cards)
+    }
+
+    /// Show desktop: minimizes everything, and a second press brings the
+    /// same windows back, as Windows does.
+    fn show_desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden: Vec<usize> = self
+            .shown_desktop
+            .iter()
+            .copied()
+            .filter(|id| self.windows.iter().any(|w| w.id == *id && w.minimized))
+            .collect();
+        let any_open = self
+            .windows
+            .iter()
+            .any(|w| !w.minimized && !Self::leaving(w));
+        if !any_open && !hidden.is_empty() {
+            for id in hidden {
+                self.activate(id, window, cx);
+            }
+            self.shown_desktop.clear();
+        } else {
+            let ids: Vec<usize> = self
+                .windows
+                .iter()
+                .filter(|w| !w.minimized && !Self::leaving(w))
+                .map(|w| w.id)
+                .collect();
+            for id in &ids {
+                self.minimize(*id, window, cx);
+            }
+            self.shown_desktop = ids;
+        }
+    }
+
+    /// Windows key + arrows: snap to a half, maximize, restore or minimize.
+    fn snap_key(&mut self, dir: SnapDir, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.active_id() else { return };
+        let a = self.area();
+        let half = size(a.size.width / 2., a.size.height);
+        let Some(w) = self.windows.iter().find(|w| w.id == id) else {
+            return;
+        };
+        let snapped = w.bounds.size.height == a.size.height && w.bounds.size.width == half.width;
+        match dir {
+            SnapDir::Left => self.snap_to(id, Bounds::new(a.origin, half), cx),
+            SnapDir::Right => self.snap_to(
+                id,
+                Bounds::new(point(a.origin.x + half.width, a.origin.y), half),
+                cx,
+            ),
+            SnapDir::Up => {
+                if !w.maximized {
+                    self.toggle_maximize(id, cx);
+                }
+            }
+            SnapDir::Down => {
+                if w.maximized {
+                    self.toggle_maximize(id, cx);
+                } else if snapped && w.restore.is_some() {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                        if let Some(r) = w.restore.take() {
+                            Self::glide(w, r);
+                        }
+                    }
+                    cx.notify();
+                } else {
+                    self.minimize(id, window, cx);
+                }
+            }
+        }
     }
 
     fn snap_hover(
@@ -2001,6 +2324,9 @@ impl Desktop {
     }
 
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.snap_assist.take().is_some() {
+            cx.notify();
+        }
         if self.flyout != Flyout::None || self.menu.is_some() {
             self.flyout = Flyout::None;
             self.menu = None;
@@ -2090,98 +2416,114 @@ impl Render for Desktop {
         let t = theme(cx).clone();
         let wallpaper = cx.global::<AppSettings>().wallpaper.clone();
 
-        let mut root =
-            div()
-                .id("desktop")
-                .key_context("Desktop")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "escape"
-                        && (this.menu.is_some() || this.flyout != Flyout::None)
-                    {
-                        this.menu = None;
-                        this.flyout = Flyout::None;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .size_full()
-                .relative()
-                .overflow_hidden()
-                .bg(gpui::rgb(0x101828))
-                .text_color(t.text)
-                .on_action(cx.listener(|this, _: &ToggleStart, w, cx| {
+        let mut root = div()
+            .id("desktop")
+            .key_context("Desktop")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape"
+                    && (this.menu.is_some()
+                        || this.flyout != Flyout::None
+                        || this.snap_assist.is_some())
+                {
+                    this.menu = None;
+                    this.flyout = Flyout::None;
+                    this.snap_assist = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(gpui::rgb(0x101828))
+            .text_color(t.text)
+            .on_action(
+                cx.listener(|this, _: &ToggleStart, w, cx| {
                     this.toggle_flyout(Flyout::Start, w, cx)
-                }))
-                .on_action(cx.listener(|this, _: &OpenTaskManager, w, cx| {
-                    this.open(Launch::TaskManager(None), w, cx)
-                }))
-                .on_action(cx.listener(|this, _: &OpenTerminal, w, cx| {
-                    this.open(
-                        Launch::Terminal {
-                            dir: None,
-                            command: None,
-                        },
-                        w,
-                        cx,
-                    )
-                }))
-                .on_action(cx.listener(|this, _: &OpenExplorer, w, cx| {
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenTaskManager, w, cx| {
+                this.open(Launch::TaskManager(None), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenTerminal, w, cx| {
+                this.open(
+                    Launch::Terminal {
+                        dir: None,
+                        command: None,
+                    },
+                    w,
+                    cx,
+                )
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenExplorer, w, cx| {
                     this.open(Launch::Explorer(None), w, cx)
-                }))
-                .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
-                .on_action(
-                    cx.listener(|this, _: &ToggleAssistant, w, cx| this.toggle_assistant(w, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &TalkToAssistant, w, cx| this.talk_to_assistant(w, cx)),
-                )
-                .on_action(cx.listener(|this, _: &SwitchNext, _, cx| this.switch(1, cx)))
-                .on_action(cx.listener(|this, _: &SwitchPrev, _, cx| this.switch(-1, cx)))
-                .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, w, cx| {
-                    if this.switcher.is_some() && !e.modifiers.alt && !e.modifiers.control {
-                        this.finish_switch(w, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &CloseActiveWindow, _, cx| {
-                    if let Some(id) = this.active_id() {
-                        this.close(id, cx);
-                    }
-                }))
-                .child(
-                    gpui::img(crate::assets::image(&format!("wall:{wallpaper}")))
-                        .absolute()
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-                // The bare desktop: clicks here close menus; right-click opens the desktop menu.
-                .child(
-                    div()
-                        .id("desktop-bg")
-                        .absolute()
-                        .size_full()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                                this.selected_icon = None;
-                                this.band_icons.clear();
-                                this.close_overlays(cx);
-                                this.focus.focus(window);
-                                this.drag = Some(Drag::Band {
-                                    start: e.position,
-                                    end: e.position,
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                                this.desktop_menu(e.position, cx);
-                            }),
-                        ),
-                )
-                .child(self.render_icons(&t, cx));
+                }),
+            )
+            .on_action(cx.listener(|_, _: &ToggleFullscreen, w, _| w.toggle_fullscreen()))
+            .on_action(cx.listener(|this, _: &ToggleAssistant, w, cx| this.toggle_assistant(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &TalkToAssistant, w, cx| this.talk_to_assistant(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowDesktop, w, cx| this.show_desktop(w, cx)))
+            .on_action(cx.listener(|this, _: &SnapLeft, w, cx| this.snap_key(SnapDir::Left, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &SnapRight, w, cx| this.snap_key(SnapDir::Right, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SnapUp, w, cx| this.snap_key(SnapDir::Up, w, cx)))
+            .on_action(cx.listener(|this, _: &SnapDown, w, cx| this.snap_key(SnapDir::Down, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, w, cx| {
+                    this.open(Launch::Settings(None), w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SwitchNext, _, cx| this.switch(1, cx)))
+            .on_action(cx.listener(|this, _: &SwitchPrev, _, cx| this.switch(-1, cx)))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, w, cx| {
+                if this.switcher.is_some() && !e.modifiers.alt && !e.modifiers.control {
+                    this.finish_switch(w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseActiveWindow, _, cx| {
+                if let Some(id) = this.active_id() {
+                    this.close(id, cx);
+                }
+            }))
+            .child(
+                gpui::img(crate::assets::image(&format!("wall:{wallpaper}")))
+                    .absolute()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+            // The bare desktop: clicks here close menus; right-click opens the desktop menu.
+            .child(
+                div()
+                    .id("desktop-bg")
+                    .absolute()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            this.selected_icon = None;
+                            this.band_icons.clear();
+                            this.close_overlays(cx);
+                            this.focus.focus(window);
+                            this.drag = Some(Drag::Band {
+                                start: e.position,
+                                end: e.position,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.desktop_menu(e.position, cx);
+                        }),
+                    ),
+            )
+            .child(self.render_icons(&t, cx));
         if let Some(Drag::Band { start, end }) = self.drag {
             let r = band_rect(start, end);
             root = root.child(
@@ -2308,6 +2650,9 @@ impl Render for Desktop {
                     ),
             );
         }
+        if let Some((snapped, zone)) = self.snap_assist {
+            root = root.child(self.render_snap_assist(snapped, zone, &t, cx));
+        }
         if !self.toasts.is_empty() {
             root = root.child(self.render_toasts(&t, cx));
         }
@@ -2333,8 +2678,10 @@ impl Render for Desktop {
                             }
                         });
                         let b = this.clone();
+                        // Capture, so a button that keeps the release to
+                        // itself can't leave a drag running.
                         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Bubble {
+                            if phase == DispatchPhase::Capture {
                                 let _ = b.update(cx, |d, cx| d.end_drag(cx));
                             }
                         });
@@ -2656,6 +3003,13 @@ impl Desktop {
             .gap(px(8.))
             .pl(px(12.))
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.system_menu(id, e.position, cx)
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     this.begin_move(id, e, window, cx);
@@ -2717,12 +3071,18 @@ impl Desktop {
             );
         }
 
+        // Apps with their own colour carry it into the title bar, as Claude's
+        // app does on Windows.
+        let bar_bg: gpui::Hsla = match w.kind {
+            AppKind::Claude => crate::apps::claude::titlebar(t.dark).into(),
+            _ => t.window.into(),
+        };
         let titlebar =
             div()
                 .h(px(TITLEBAR))
                 .flex_none()
                 .flex()
-                .bg(t.window)
+                .bg(bar_bg)
                 .child(title_area)
                 .child(caption("min", "minimize", false).on_click(
                     cx.listener(move |this, _, window, cx| this.minimize(id, window, cx)),
@@ -2881,7 +3241,14 @@ impl Desktop {
                     .when(active, |d| d.bg(t.hover))
                     .child(icon(kind.icon(), 24.))
                     .when(running, |d| d.child(pill))
-                    .on_click(cx.listener(move |this, _, w, cx| this.taskbar_click(kind, w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| this.taskbar_click(kind, w, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.jump_list(kind, e.position, cx)
+                        }),
+                    ),
             );
         }
 
@@ -2985,21 +3352,18 @@ impl Desktop {
                     .h(px(40.))
                     .border_l_1()
                     .border_color(t.stroke_strong)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let ids: Vec<usize> = this.windows.iter().map(|w| w.id).collect();
-                        for id in ids {
-                            this.minimize(id, window, cx);
-                        }
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.show_desktop(window, cx))),
             );
 
         div()
+            .id("taskbar")
             .absolute()
             .bottom_0()
             .left_0()
             .w_full()
             .h(px(TASKBAR))
             .overflow_hidden()
+            .occlude()
             .bg(t.taskbar)
             .border_t_1()
             .border_color(t.stroke)
@@ -3945,8 +4309,8 @@ impl Desktop {
                     .text_color(color)
                     .when(enabled, |d| d.hover(move |s| s.bg(hover)))
                     .child(match item.icon {
-                        Some(g) => glyph(g, 16., color).into_any_element(),
-                        None => div().w(px(16.)).into_any_element(),
+                        Some(g) if !g.is_empty() => glyph(g, 16., color).into_any_element(),
+                        _ => div().w(px(16.)).flex_none().into_any_element(),
                     })
                     .child(div().flex_1().child(item.label.clone()))
                     .when_some(item.shortcut.clone(), |d, s| {

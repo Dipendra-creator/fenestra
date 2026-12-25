@@ -59,6 +59,19 @@ stops when the person pauses. The samples become a WAV in memory and go to OpenA
 key from the secret store. Replies and approval questions go to the speech endpoint and play through `rodio`. Audio
 is never written to disk and never sent to the server.
 
+### Windows programs
+
+`wine` reads an `.exe` file's header (over `od`, as hex) to tell a console program from one with windows, and 64-bit
+from 32-bit, and checks the server for Wine, Xvfb, ffmpeg and xdotool. A console program becomes a Terminal command,
+so its text is drawn by the app. A program with windows gets one shell script, started with `Session::spawn`: it starts
+Xvfb on a free display, runs the program in Wine's virtual desktop there, and streams the screen as JPEG pictures
+through ffmpeg on standard output, while it reads input lines (`mousemove`, `mousedown`, `key ctrl+c`, `type …`) on
+standard input and hands them to xdotool. Key names are checked before they reach the shell and typed text stays one
+quoted argument. When the program ends, or the app closes standard input, the script stops everything it started on
+that display. `Frames` cuts the stream into whole pictures by walking JPEG markers, and keeps only the newest when a
+slow link falls behind. This is the only place where pixels come from the server; `install_command` is only ever run in
+Terminal after the person presses Install.
+
 ### Commands
 
 Fenestra builds a handful of commands itself. Every path goes through `sh_quote`, unit names are checked by

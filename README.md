@@ -101,13 +101,15 @@ Then sign in to your server with the same user and SSH key you use with `ssh`.
 
 ### The desktop
 - Frosted Start menu, taskbar, Quick Settings and calendar, and windows that fade in as they open.
-- Hover a window's maximize button for snap layouts, or drag it to an edge. Switch windows with Alt+Page Down.
+- Hover a window's maximize button for snap layouts, or drag it to an edge. Snap Assist then offers your other windows for the space left. Switch windows with Alt+Page Down.
+- Right-click a taskbar button for another window or to close the app; right-click a title bar for the window menu.
 - A Recycle Bin on the desktop, your `~/Desktop` files beside it, and a notification center above the calendar.
 - When something needs sudo, an administrator prompt asks for the password once. Fenestra keeps it in memory until you sign out.
 
 ### File Explorer
 - Tabs-style title bar, back, forward, up, breadcrumbs you can click or type a path into, and a search box.
-- Details and large-icon views, sort by name, date, type or size, multi-select with Ctrl and Shift.
+- A command bar like Windows 11's: New, cut, copy, paste, rename, delete, Sort, View and "…" for the rest.
+- Details and large-icon views, sort by name, date, type or size, multi-select with Ctrl and Shift, arrow keys to move.
 - New folder, new file, cut, copy, paste, rename in place (F2), delete with a confirmation, properties.
 - Drag files from your computer onto the window to upload them; download files to your Downloads folder.
 - Open in Terminal, open in Notepad, copy path. Hidden files are one switch away.
@@ -137,7 +139,22 @@ everything in Ubuntu's package lists. Get and Remove use apt through the adminis
 
 ### Notepad and Photos
 Open config files, edit them and press Ctrl+S to save straight to the server. Line endings and UTF-8 are kept.
+File, Edit and View menus as in Windows 11's Notepad, with zoom and Time/Date (F5).
 Photos opens pictures that live on the server.
+
+### Windows programs (.exe)
+Double-click an `.exe` and Fenestra runs it on the server with [Wine](https://www.winehq.org/).
+
+- **Console programs** open in Terminal, so their text is drawn by Fenestra like any command's.
+- **Programs with windows** run on a virtual screen on the server (Xvfb). Fenestra shows that screen in a window as a
+  stream of pictures and sends your clicks, scrolls and keys back with xdotool. This is the one place where something
+  is drawn on the server rather than by Fenestra, because Windows programs only know how to draw themselves, and it
+  feels slower than the rest of the desktop. Closing the window ends the program.
+- **Nothing is installed without asking.** If Wine, Xvfb, ffmpeg or xdotool is missing, Fenestra shows what it would
+  install (about 1 GB) and runs `apt-get` in Terminal when you press Install, so you see every step and type your own
+  password. 32-bit programs also need Wine's 32-bit support, which Fenestra offers to add.
+- Many programs work under Wine and many don't; [WineHQ's app database](https://appdb.winehq.org/) is the place to
+  check one.
 
 ## Claude on your server
 
@@ -153,8 +170,10 @@ Photos opens pictures that live on the server.
 </table>
 
 ### The Claude app
-A chat app laid out like Claude's own: your chats on the left, a greeting and a large composer, suggestions to start
-from, and a model picker beside the send button. Ask about the server you're signed in to. Claude can list, read and
+A chat app laid out like Claude's own: a sidebar with New chat, Chats, Starred and Recents that folds to a rail, a
+greeting with topic chips and a large composer, a model picker and a Stop button. Star, rename or delete chats, search
+them on the Chats page, and add a file from the server to a message. Chats are kept on your computer for each server,
+and Claude Code chats pick up where they left off. Ask about the server you're signed in to. Claude can list, read and
 search files, check health, processes, services and logs, and open File Explorer, Terminal or Task Manager for you.
 Running a command, writing a file or starting and stopping a service shows you exactly what it wants to do, and waits
 for **Allow**.
@@ -208,9 +227,13 @@ Add an OpenAI API key in Settings > AI assistant, then press the mic or **Ctrl+S
 | Ctrl+Shift+Space | Talk to the assistant |
 | Alt+Page Down, Alt+Page Up | Switch windows (Alt+Tab and Ctrl+Alt+Tab too, where your computer doesn't keep them for itself) |
 | Alt+F4 | Close the active window |
+| Win+Left/Right/Up/Down (or Ctrl+Alt+arrows) | Snap left or right, maximize, restore or minimize |
+| Win+D (or Ctrl+Alt+D) | Show the desktop, and press again to bring the windows back |
+| Win+E, Win+I (or Ctrl+Alt+I) | File Explorer, Settings |
 | F11 | Full screen |
-| F2, Delete, Shift+Delete, Ctrl+C/X/V, Ctrl+A, Backspace | Rename, move to the Recycle Bin, delete for good, copy, cut, paste, select all, go up (File Explorer) |
-| Ctrl+S | Save (Notepad) |
+| F2, Delete, Shift+Delete, Ctrl+C/X/V, Ctrl+A | Rename, move to the Recycle Bin, delete for good, copy, cut, paste, select all (File Explorer) |
+| Arrows, Home, End, Backspace, Alt+Up | Move through files, go back, go up a folder (File Explorer) |
+| Ctrl+S, Ctrl+O, Ctrl+N, F5, Ctrl+Plus/Minus/0 | Save, open, new window, time and date, zoom (Notepad) |
 
 Drag a window to the top edge to maximize it, or to the left or right edge to fill that half. Hover the maximize
 button for more layouts.
@@ -243,7 +266,7 @@ The icons, wallpapers and README diagrams are made by `tools/make_art.py` and `t
 
 ```
 crates/fenestra-core   The engine: SSH, SFTP, shells, host keys, parsers, terminal state, archives, the
-                       Recycle Bin, apt, the Claude agent and the Claude Code protocol. No UI code.
+                       Recycle Bin, apt, Wine sessions, the Claude agent and the Claude Code protocol. No UI code.
 crates/fenestra-app    The GPUI desktop: sign-in, windows, taskbar, Start and the apps.
 tools/                 Scripts that draw the art, and a Claude Code stand-in for tests.
 ```
@@ -258,7 +281,7 @@ phones yet; the plan for that is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#
 ## Not affiliated with Microsoft
 
 Fenestra looks and feels like Windows 11 on purpose, but it is not made by or connected to Microsoft. It ships no
-Microsoft logos, icons or wallpapers; its art is its own. On Windows it uses the system's own UI font. Claude and
+Microsoft logos, icons or wallpapers; its art is its own. Windows programs you run with Wine are your own. On Windows it uses the system's own UI font. Claude and
 Claude Code are Anthropic's; Fenestra talks to them with your own account or key.
 
 ## License

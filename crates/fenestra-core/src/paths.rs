@@ -103,6 +103,8 @@ pub fn kind_label(name: &str, is_dir: bool) -> String {
         Some("conf" | "cfg" | "ini" | "toml" | "yaml" | "yml") => "Configuration File".into(),
         Some("json") => "JSON File".into(),
         Some("sh" | "bash") => "Shell Script".into(),
+        Some("exe") => "Application".into(),
+        Some("msi") => "Windows Installer Package".into(),
         Some("py") => "Python File".into(),
         Some("js" | "mjs" | "cjs") => "JavaScript File".into(),
         Some("ts") => "TypeScript File".into(),

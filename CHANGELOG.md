@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- Windows programs: open an `.exe` in File Explorer and Fenestra runs it with Wine on the server. Console programs run in Terminal, drawn by Fenestra like any command. Programs with windows run on a screen on the server, and Fenestra shows that screen as pictures and sends your clicks and keys back; this is the one place where something is drawn on the server, because Windows programs only draw themselves. If Wine isn't there, Fenestra says what it would install and installs it in Terminal only when you press Install. 32-bit programs need Wine's 32-bit support, which Fenestra offers to add.
+- Claude app laid out like Claude's own: a sidebar with New chat, Chats, Starred and Recents that folds to a narrow rail; a greeting with topic chips that open ready questions; a Stop button while Claude works; Star, Rename and Delete for each chat; a Chats page with search; adding a server file to a message; a model menu. Chats are kept on your computer per server, and Claude Code chats carry on where they left off. Approved steps shrink to one quiet line. The Claude window's title bar matches the app.
+- File Explorer's command bar is laid out like Windows 11's: New, the clipboard icons, Sort, View, and the rest under "…". Arrow keys, Home and End move through files, Backspace goes back and Alt+Up goes up. `.exe` files show as Applications.
+- Notepad has File, Edit and View menus: new window, open a path, save, reload, close; undo, cut, copy, paste, select all, Time/Date (F5); zoom in and out (Ctrl+Plus, Ctrl+Minus, Ctrl+0) and the status bar.
+- Snap Assist: after you snap a window to one side, your other windows are offered for the other side.
+- Windows key shortcuts, or Ctrl+Alt where your computer keeps the Windows key: arrows snap, maximize, restore and minimize; D shows the desktop and brings it back; E opens File Explorer; I opens Settings.
+- Right-click a taskbar button to open another window or close the app's windows; right-click a title bar for Restore, Minimize, Maximize and Close.
+- Settings folds its menu to icons when its window is narrow.
+- Fixes: clicking the taskbar no longer starts a selection box on the desktop; menus in Explorer and Notepad open under their buttons.
+
 ## 0.4.0
 
 - Windows-style motion: windows grow in when they open, shrink away when they close, fly to the taskbar when minimized and back when restored, and glide when maximized or snapped. Start, quick settings, the calendar and right-click menus rise and fade in.

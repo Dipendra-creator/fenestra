@@ -84,6 +84,9 @@ pub struct SettingsApp {
     ai_dir: Entity<TextInput>,
     openai_key: Entity<TextInput>,
     openai_note: Option<String>,
+    /// How wide the window was last drawn: narrow windows fold the
+    /// navigation to icons, as Windows 11's Settings does.
+    width: std::rc::Rc<std::cell::Cell<f32>>,
     focus: FocusHandle,
     _subs: Vec<gpui::Subscription>,
 }
@@ -167,6 +170,7 @@ impl SettingsApp {
             ai_dir,
             openai_key,
             openai_note: None,
+            width: Default::default(),
             focus: cx.focus_handle(),
             _subs: subs,
         };
@@ -588,8 +592,9 @@ impl Render for SettingsApp {
         let t = theme(cx).clone();
         let hover = t.hover;
         let info = self.ctx.server.info.clone();
+        let narrow = self.width.get() > 0. && self.width.get() < 900.;
         let nav = div()
-            .w(px(300.))
+            .w(px(if narrow { 64. } else { 300. }))
             .flex_none()
             .px(px(16.))
             .py(px(8.))
@@ -602,28 +607,36 @@ impl Render for SettingsApp {
                     .items_center()
                     .gap(px(14.))
                     .py(px(12.))
-                    .child(icon("user", 64.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(info.user.clone()),
-                            )
-                            .child(div().text_size(px(12.)).text_color(t.text_muted).child(
-                                format!("{} · {}", info.hostname, self.ctx.server.session.host()),
-                            )),
-                    ),
+                    .child(icon("user", if narrow { 32. } else { 64. }))
+                    .when(!narrow, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(info.user.clone()),
+                                )
+                                .child(div().text_size(px(12.)).text_color(t.text_muted).child(
+                                    format!(
+                                        "{} · {}",
+                                        info.hostname,
+                                        self.ctx.server.session.host()
+                                    ),
+                                )),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .w(px(268.))
-                    .pb(px(8.))
-                    .child(ui::text_box(&self.find, window, cx)),
-            )
+            .when(!narrow, |d| {
+                d.child(
+                    div()
+                        .w(px(268.))
+                        .pb(px(8.))
+                        .child(ui::text_box(&self.find, window, cx)),
+                )
+            })
             .children(Page::ALL.iter().map(|p| {
                 let p = *p;
                 let active = self.page == p;
@@ -652,7 +665,7 @@ impl Render for SettingsApp {
                         )
                     })
                     .child(icon(p.icon(), 18.))
-                    .child(p.name())
+                    .when(!narrow, |d| d.child(p.name()))
                     .on_click(cx.listener(move |this, _, _, cx| this.go(p, cx)))
             }));
 
@@ -668,11 +681,32 @@ impl Render for SettingsApp {
             Page::Ai => self.ai(&t, window, cx).into_any_element(),
         };
 
+        let width = self.width.clone();
+        let me = cx.entity().downgrade();
         div()
             .track_focus(&self.focus)
             .size_full()
+            .relative()
             .flex()
             .bg(t.window)
+            .child(
+                gpui::canvas(
+                    move |b, _, cx| {
+                        let w = f32::from(b.size.width);
+                        let was_narrow = width.get() > 0. && width.get() < 900.;
+                        width.set(w);
+                        if was_narrow != (w < 900.) {
+                            let me = me.clone();
+                            cx.defer(move |cx| {
+                                let _ = me.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(nav)
             .child(
                 div()
@@ -711,13 +745,22 @@ impl SettingsApp {
                 .flex()
                 .py(px(4.))
                 .text_size(px(14.))
+                .gap(px(12.))
                 .child(
                     div()
-                        .w(px(180.))
+                        .w(px(150.))
+                        .flex_none()
                         .text_color(t.text_muted)
                         .child(label.to_string()),
                 )
-                .child(div().flex_1().child(value))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(value),
+                )
         };
         div()
             .flex()
@@ -733,6 +776,7 @@ impl SettingsApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(4.))

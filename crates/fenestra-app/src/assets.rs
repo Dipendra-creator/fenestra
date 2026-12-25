@@ -164,6 +164,13 @@ fn glyph_body(name: &str) -> Option<&'static str> {
             r#"<path d="M15.5 8.5a5.8 5.8 0 0 0-10.4-1.7M4.5 11.5a5.8 5.8 0 0 0 10.4 1.7"/><path d="M4.5 3.5v3.5H8M15.5 16.5V13H12"/>"#
         }
         "menu" => r#"<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/>"#,
+        "panel" => r#"<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/>"#,
+        "star" => {
+            r#"<path d="M10 3l2.1 4.4 4.8.6-3.5 3.3.9 4.7L10 13.8 5.7 16l.9-4.7L3.1 8l4.8-.6z"/>"#
+        }
+        "attach" => {
+            r#"<path d="M15.5 9.5l-5.3 5.3a3.5 3.5 0 0 1-5-5l6-6a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.3-5.3"/>"#
+        }
         "zoom-in" => {
             r#"<circle cx="8.5" cy="8.5" r="5"/><path d="M12.2 12.2L16.5 16.5M8.5 6.5v4M6.5 8.5h4"/>"#
         }
@@ -187,6 +194,9 @@ fn glyph_body(name: &str) -> Option<&'static str> {
         }
         "compress" => {
             r#"<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 1.5h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/><path d="M10 7v1.2M10 9.6v1.2M10 12.2v1.3"/>"#
+        }
+        "spark" => {
+            r#"<path d="M10 2.5c.9 4.4 3.1 6.6 7.5 7.5-4.4.9-6.6 3.1-7.5 7.5-.9-4.4-3.1-6.6-7.5-7.5 4.4-.9 6.6-3.1 7.5-7.5z"/>"#
         }
         "sparkle" => {
             r#"<path d="M10 2.5c.8 4.2 2.6 6 6.8 6.8-4.2.8-6 2.6-6.8 6.8-.8-4.2-2.6-6-6.8-6.8 4.2-.8 6-2.6 6.8-6.8z"/><path d="M16 14.5v3M14.5 16h3"/>"#
@@ -318,6 +328,7 @@ pub fn file_icon(name: &str, is_dir: bool, is_link: bool) -> &'static str {
             "zip" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "tar" | "7z" | "rar" | "txz" | "tbz2",
         ) => "file-zip",
         Some("deb" | "rpm" | "jar" | "whl" | "apk") => "file-archive",
+        Some("exe" | "msi") => "run",
         Some(
             "conf" | "cfg" | "ini" | "toml" | "yaml" | "yml" | "service" | "env" | "properties",
         ) => "file-config",

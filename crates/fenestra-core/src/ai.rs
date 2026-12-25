@@ -140,6 +140,8 @@ pub struct Agent {
     system: String,
     persona: Persona,
     history: Vec<BetaMessageParam>,
+    /// Where history stood before the turn that is under way.
+    pending: Option<usize>,
 }
 
 const MAX_OUTPUT: usize = 24_000;
@@ -390,6 +392,7 @@ impl Agent {
             system: system_prompt(server, &persona),
             persona,
             history: Vec::new(),
+            pending: None,
         })
     }
 
@@ -403,6 +406,15 @@ impl Agent {
 
     pub fn clear(&mut self) {
         self.history.clear();
+        self.pending = None;
+    }
+
+    /// After a turn was stopped part way: drops the unfinished turn so the
+    /// next one starts from the last complete reply.
+    pub fn interrupt(&mut self) {
+        if let Some(n) = self.pending.take() {
+            self.history.truncate(n);
+        }
     }
 
     /// Sends one message from the person and works until Claude is done.
@@ -414,8 +426,11 @@ impl Agent {
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) {
         let start_len = self.history.len();
+        self.pending = Some(start_len);
         self.history.push(BetaMessageParam::user(text));
-        match self.run(server, events).await {
+        let result = self.run(server, events).await;
+        self.pending = None;
+        match result {
             Ok(()) => {
                 let _ = events.send(AgentEvent::Done);
             }
@@ -1086,6 +1101,18 @@ impl CodeAgent {
         self.session_id = None;
     }
 
+    /// The Claude Code conversation this agent continues, once it has one.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// Continues an earlier Claude Code conversation, such as a chat saved
+    /// before the app was closed.
+    pub fn resume(&mut self, session_id: String) {
+        self.stop();
+        self.session_id = Some(session_id);
+    }
+
     fn stop(&mut self) {
         if let Some((cc, _)) = self.live.take() {
             cc.close();
@@ -1306,6 +1333,44 @@ impl Brain {
 
     pub fn is_code(&self) -> bool {
         matches!(self, Brain::Code(_))
+    }
+
+    /// Like [`Brain::turn`], but ends early when `stop` fires. A stopped
+    /// turn sends [`AgentEvent::Done`] and leaves the conversation ready for
+    /// the next message.
+    pub async fn turn_until(
+        &mut self,
+        server: &Server,
+        text: String,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+        stop: oneshot::Receiver<()>,
+    ) {
+        let stopped = tokio::select! {
+            _ = self.turn(server, text, events) => false,
+            _ = async {
+                // A dropped sender means nobody can stop this turn any more.
+                if stop.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            } => true,
+        };
+        if stopped {
+            match self {
+                Brain::Api(a) => a.interrupt(),
+                // Claude Code picks the conversation up again from its
+                // session on the next message.
+                Brain::Code(c) => c.stop(),
+            }
+            let _ = events.send(AgentEvent::Done);
+        }
+    }
+
+    /// The Claude Code conversation to continue later, if there is one.
+    pub fn session_id(&self) -> Option<String> {
+        match self {
+            Brain::Code(c) => c.session_id().map(str::to_string),
+            Brain::Api(_) => None,
+        }
     }
 }
 

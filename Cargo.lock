@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "fenestra-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2315,18 +2315,20 @@ dependencies = [
  "fenestra-core",
  "futures",
  "gpui",
+ "image",
  "keyring",
  "log",
  "rodio",
  "serde",
  "serde_json",
+ "smallvec",
  "thiserror 2.0.21",
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "fenestra-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anthropic",
  "anyhow",

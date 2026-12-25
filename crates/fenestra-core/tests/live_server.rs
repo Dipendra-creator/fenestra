@@ -536,3 +536,48 @@ fn claude_code_as_the_brain() {
         session.disconnect().await;
     });
 }
+
+#[test]
+fn checks_for_wine_and_reads_program_headers() {
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        let s = connect(&t).await;
+        // Whatever the server has, the probe answers for every tool.
+        let out = s.exec(fenestra_core::wine::tools_probe()).await.unwrap();
+        for name in ["wine", "wine32", "Xvfb", "ffmpeg", "xdotool"] {
+            assert!(
+                out.stdout
+                    .lines()
+                    .any(|l| l.starts_with(&format!("{name} "))),
+                "{name} missing from {:?}",
+                out.stdout
+            );
+        }
+        // A Linux program isn't a Windows one.
+        let head = s
+            .exec(&fenestra_core::wine::head_command("/bin/ls"))
+            .await
+            .unwrap()
+            .into_result()
+            .unwrap();
+        let bytes = fenestra_core::wine::parse_hex(&head);
+        assert_eq!(&bytes[..4], b"\x7fELF");
+        assert_eq!(fenestra_core::wine::parse_pe(&bytes), None);
+        // Where Wine is installed, a Windows program it ships reads as one.
+        let tools = fenestra_core::wine::parse_tools(&out.stdout);
+        let notepad = "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/notepad.exe";
+        if tools.wine && s.exists(notepad).await.unwrap_or(false) {
+            let head = s
+                .exec(&fenestra_core::wine::head_command(notepad))
+                .await
+                .unwrap()
+                .into_result()
+                .unwrap();
+            let pe = fenestra_core::wine::parse_pe(&fenestra_core::wine::parse_hex(&head)).unwrap();
+            assert_eq!(pe.arch, fenestra_core::wine::Arch::X64);
+            assert_eq!(pe.subsystem, fenestra_core::wine::Subsystem::Windows);
+        }
+        s.disconnect().await;
+    });
+}
