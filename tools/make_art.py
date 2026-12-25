@@ -121,6 +121,17 @@ ICON_SVG = {
 <rect x="24" y="44" width="16" height="6" fill="#8aa0b8"/><rect x="18" y="50" width="28" height="4" rx="2" fill="#a9bacb"/>''',
     "run": f'''<defs>{grad("xb", "#ffd24d", "#f59e0b", 0, 0, 1, 1)}</defs>
 <rect x="5" y="5" width="54" height="54" rx="12" fill="url(#xb)"/><path d="M24 18l20 14-20 14z" fill="#fff"/>''',
+    # Web apps: a browser window with a globe on it.
+    "web": f'''<defs>{grad("gw", "#58c4ff", "#2563eb", 0, 0, 1, 1)}{grad("gt", "#eef4ff", "#d3e0f7")}</defs>
+<rect x="5" y="9" width="54" height="46" rx="7" fill="url(#gw)"/><rect x="5" y="9" width="54" height="11" rx="7" fill="#1d4fc4"/>
+<circle cx="12" cy="14.5" r="2" fill="#ff8a7a"/><circle cx="18" cy="14.5" r="2" fill="#ffd26b"/><circle cx="24" cy="14.5" r="2" fill="#7be08f"/>
+<circle cx="32" cy="37" r="13" fill="url(#gt)"/><path d="M19 37h26M32 24c5 4 5 22 0 26M32 24c-5 4-5 22 0 26" fill="none" stroke="#2563eb" stroke-width="2.4"/>''',
+    # Admin panel: a dashboard with a gauge.
+    "panel": f'''<defs>{grad("pw", "#a78bfa", "#6d28d9", 0, 0, 1, 1)}</defs>
+<rect x="5" y="8" width="54" height="48" rx="7" fill="url(#pw)"/>
+<path d="M17 42a15 15 0 0 1 30 0" fill="none" stroke="#ede9fe" stroke-width="5" stroke-linecap="round"/>
+<path d="M32 42l8-10" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/><circle cx="32" cy="42" r="3.5" fill="#fff"/>
+<rect x="13" y="48" width="38" height="3" rx="1.5" fill="#c4b5fd"/>''',
     # File list icons.
     # Recycle bin: a ribbed bin, with papers in it when full.
     "recycle-empty": f'''<defs>{grad("re", "#dfe7f2", "#a9b8cc")}{grad("rl", "#f2f6fb", "#c6d2e2")}</defs>

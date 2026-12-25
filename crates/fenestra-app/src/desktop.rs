@@ -102,6 +102,10 @@ pub enum AppKind {
     Claude,
     /// A Windows program, run with Wine.
     Exe,
+    /// The server's web apps and admin panels.
+    WebApps,
+    /// One web app or page, in the page viewer.
+    Browser,
 }
 
 impl AppKind {
@@ -117,6 +121,8 @@ impl AppKind {
             AppKind::Store => "Store",
             AppKind::Claude => "Claude",
             AppKind::Exe => "Windows program",
+            AppKind::WebApps => "Web apps",
+            AppKind::Browser => "Web page",
         }
     }
 
@@ -132,6 +138,8 @@ impl AppKind {
             AppKind::Store => "store",
             AppKind::Claude => "claude",
             AppKind::Exe => "run",
+            AppKind::WebApps => "web",
+            AppKind::Browser => "web",
         }
     }
 
@@ -147,6 +155,8 @@ impl AppKind {
             AppKind::Store => (1120., 740.),
             AppKind::Claude => (1100., 760.),
             AppKind::Exe => (1060., 770.),
+            AppKind::WebApps => (1000., 680.),
+            AppKind::Browser => (1200., 800.),
         };
         size(px(w), px(h))
     }
@@ -154,7 +164,11 @@ impl AppKind {
     fn single_instance(self) -> bool {
         matches!(
             self,
-            AppKind::TaskManager | AppKind::Settings | AppKind::Store | AppKind::Claude
+            AppKind::TaskManager
+                | AppKind::Settings
+                | AppKind::Store
+                | AppKind::Claude
+                | AppKind::WebApps
         )
     }
 
@@ -166,11 +180,12 @@ impl AppKind {
         )
     }
 
-    pub const PINNED: [AppKind; 7] = [
+    pub const PINNED: [AppKind; 8] = [
         AppKind::Explorer,
         AppKind::Terminal,
         AppKind::TaskManager,
         AppKind::Claude,
+        AppKind::WebApps,
         AppKind::Store,
         AppKind::Settings,
         AppKind::Notepad,
@@ -197,6 +212,8 @@ pub enum Launch {
     Store,
     Claude,
     Exe(String),
+    WebApps,
+    Web(crate::apps::web::WebTarget),
 }
 
 impl Launch {
@@ -212,6 +229,8 @@ impl Launch {
             Launch::Store => AppKind::Store,
             Launch::Claude => AppKind::Claude,
             Launch::Exe(_) => AppKind::Exe,
+            Launch::WebApps => AppKind::WebApps,
+            Launch::Web(_) => AppKind::Browser,
         }
     }
 
@@ -230,6 +249,7 @@ impl Launch {
             AppKind::Store => Launch::Store,
             AppKind::Claude => Launch::Claude,
             AppKind::Exe => Launch::Explorer(None),
+            AppKind::WebApps | AppKind::Browser => Launch::WebApps,
         }
     }
 }
@@ -278,6 +298,15 @@ impl AppCtx {
         let (title, id, d) = (title.into(), self.win_id, self.desktop.clone());
         cx.defer(move |cx| {
             let _ = d.update(cx, |d, cx| d.set_title(id, title, cx));
+        });
+    }
+
+    /// Makes the window's inside this size, if it isn't maximized or
+    /// snapped. For programs that pick their own size.
+    pub fn fit(&self, inside: Size<Pixels>, cx: &mut App) {
+        let (id, d) = (self.win_id, self.desktop.clone());
+        cx.defer(move |cx| {
+            let _ = d.update(cx, |d, cx| d.fit(id, inside, cx));
         });
     }
 
@@ -997,6 +1026,17 @@ impl Desktop {
                 let f = e.focus_handle(cx);
                 (e.into(), f, title.into())
             }
+            Launch::WebApps => {
+                let e = cx.new(|cx| crate::apps::web::WebApps::new(app, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, "Web apps".into())
+            }
+            Launch::Web(target) => {
+                let title = target.name.clone();
+                let e = cx.new(|cx| crate::apps::web::Browser::new(app, target, window, cx));
+                let f = e.focus_handle(cx);
+                (e.into(), f, title.into())
+            }
         };
         let area = self.area();
         let mut sz = kind.default_size();
@@ -1022,6 +1062,28 @@ impl Desktop {
         });
         focus.focus(window);
         cx.notify();
+    }
+
+    fn fit(&mut self, id: usize, inside: Size<Pixels>, cx: &mut Context<Self>) {
+        let area = self.area();
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            if w.maximized || w.minimized {
+                return;
+            }
+            let width = inside.width.max(px(360.)).min(area.size.width);
+            let height = (inside.height + px(TITLEBAR))
+                .max(px(240.))
+                .min(area.size.height);
+            let mut b = w.bounds;
+            // Keep it centred where it was.
+            b.origin.x += (b.size.width - width) / 2.;
+            b.origin.y += (b.size.height - height) / 2.;
+            b.origin.x = b.origin.x.max(px(0.)).min(area.size.width - width);
+            b.origin.y = b.origin.y.max(px(0.)).min(area.size.height - height);
+            b.size = size(width, height);
+            w.bounds = b;
+            cx.notify();
+        }
     }
 
     pub fn set_title(&mut self, id: usize, title: SharedString, cx: &mut Context<Self>) {
@@ -2354,6 +2416,17 @@ fn alias_match(kind: AppKind, q: &str) -> bool {
         AppKind::Notepad => &["text", "edit", "editor"],
         AppKind::Store => &["install", "apt", "package", "software", "app store"],
         AppKind::Claude => &["ai", "chat", "assistant", "ask", "help"],
+        AppKind::WebApps => &[
+            "web",
+            "site",
+            "website",
+            "admin",
+            "panel",
+            "dashboard",
+            "browser",
+            "url",
+            "nginx",
+        ],
         _ => &[],
     };
     words.iter().any(|w| w.starts_with(q) || q.starts_with(w))

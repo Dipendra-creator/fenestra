@@ -15,8 +15,10 @@ pub mod quote;
 pub mod server;
 pub mod ssh;
 pub mod store;
+pub mod stream;
 pub mod terminal;
 pub mod voice;
+pub mod webapps;
 pub mod wine;
 
 use std::future::Future;

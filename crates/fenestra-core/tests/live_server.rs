@@ -581,3 +581,145 @@ fn checks_for_wine_and_reads_program_headers() {
         s.disconnect().await;
     });
 }
+
+#[test]
+fn finds_web_apps_and_reaches_them_over_ssh() {
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        use fenestra_core::webapps;
+        let s = connect(&t).await;
+        // A tiny web app on the server, on a port only the server can reach.
+        let port = 18000 + (std::process::id() % 1000) as u16;
+        let mut app = s
+            .spawn(&format!(
+                "mkdir -p /tmp/fen-web-{port} && cd /tmp/fen-web-{port} && \
+                 printf '<html><head><title>Test Admin Panel</title></head></html>' > index.html && \
+                 exec python3 -m http.server {port} --bind 127.0.0.1"
+            ))
+            .await
+            .unwrap();
+        let _out = app.take_output();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        let found = s.exec(&webapps::discover_command()).await.unwrap();
+        let found = webapps::parse_found(&found.stdout);
+        assert!(found.ports.contains(&port), "{:?}", found.ports);
+        assert!(!found.ports.contains(&0));
+        let asks = webapps::asks(&found);
+        let answers = s.exec(&webapps::probe_command(&asks)).await.unwrap();
+        let answers = webapps::parse_answers(&answers.stdout);
+        let apps = webapps::build(&found, &answers);
+        let ours = apps
+            .iter()
+            .find(|a| a.id == format!("port:{port}"))
+            .unwrap_or_else(|| panic!("{apps:#?}"));
+        assert_eq!(ours.name, "Test Admin Panel");
+        assert!(ours.panel);
+        assert_eq!(ours.url, format!("http://127.0.0.1:{port}/"));
+        if std::env::var("FENESTRA_TEST_WEBAPPS").is_ok() {
+            eprintln!("{apps:#?}");
+        }
+
+        // Reached from this computer through the SSH connection.
+        let fwd = s.forward("127.0.0.1", port).await.unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", fwd.port)).await.unwrap();
+        c.write_all(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n").await.unwrap();
+        let mut body = String::new();
+        tokio::time::timeout(Duration::from_secs(10), c.read_to_string(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(body.contains("Test Admin Panel"), "{body}");
+        drop(fwd);
+        app.close();
+        let _ = s.exec(&format!("rm -rf /tmp/fen-web-{port}")).await;
+        s.disconnect().await;
+    });
+}
+
+#[test]
+fn shows_a_page_from_the_server() {
+    let Some(t) = target() else { return };
+    let engine = Engine::new().unwrap();
+    engine.block_on(async {
+        use fenestra_core::stream::{self, Input, Meta, Program, Screen};
+        let s = connect(&t).await;
+        let probe = s.exec(&stream::viewer_probe()).await.unwrap();
+        if !probe.stdout.contains("viewer yes") {
+            // The page viewer isn't installed on this server.
+            s.disconnect().await;
+            return;
+        }
+        let port = 19000 + (std::process::id() % 1000) as u16;
+        let mut app = s
+            .spawn(&format!(
+                "mkdir -p /tmp/fen-page-{port} && cd /tmp/fen-page-{port} && \
+                 printf '<html><head><title>Hello Page</title></head><body style=\"background:#123456\">Hi</body></html>' > index.html && \
+                 exec python3 -m http.server {port} --bind 127.0.0.1"
+            ))
+            .await
+            .unwrap();
+        let _out = app.take_output();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let script = stream::session_script(
+            &Program::Page {
+                url: format!("http://127.0.0.1:{port}/"),
+            },
+            Screen {
+                display: stream::pick_display(),
+                width: 640,
+                height: 480,
+                fps: 10,
+                scale: 1.0,
+            },
+        );
+        let mut p = s
+            .spawn(&format!("bash -c {}", fenestra_core::quote::sh_quote(&script)))
+            .await
+            .unwrap();
+        let mut out = p.take_output().unwrap();
+        let mut frames = stream::Frames::default();
+        let mut metas = stream::MetaLines::default();
+        let (mut size, mut title, mut pictures, mut resized) = (None, None, 0, false);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+        while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, out.recv()).await {
+            match ev {
+                fenestra_core::ssh::ProcessEvent::Stdout(b) => pictures += frames.push(&b).len(),
+                fenestra_core::ssh::ProcessEvent::Stderr(b) => {
+                    let (found, other) = metas.push(&b);
+                    if !other.is_empty() {
+                        eprintln!("viewer: {other}");
+                    }
+                    for m in found {
+                        match m {
+                            Meta::Size(w, h) => size = Some((w, h)),
+                            Meta::Title(t) => title = Some(t),
+                            _ => {}
+                        }
+                    }
+                }
+                other => {
+                    eprintln!("ended: {other:?}");
+                    break;
+                }
+            }
+            if title.as_deref() == Some("Hello Page") && pictures > 3 && !resized {
+                p.send(format!("{}\n", Input::Resize { width: 500, height: 400 }.line().unwrap()));
+                resized = true;
+            }
+            if resized && size == Some((500, 400)) && pictures > 6 {
+                break;
+            }
+        }
+        assert_eq!(title.as_deref(), Some("Hello Page"));
+        assert_eq!(size, Some((500, 400)));
+        assert!(pictures > 6);
+        p.close();
+        app.close();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = s.exec(&format!("rm -rf /tmp/fen-page-{port}")).await;
+        s.disconnect().await;
+    });
+}

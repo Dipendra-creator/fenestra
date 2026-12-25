@@ -146,15 +146,34 @@ Photos opens pictures that live on the server.
 Double-click an `.exe` and Fenestra runs it on the server with [Wine](https://www.winehq.org/).
 
 - **Console programs** open in Terminal, so their text is drawn by Fenestra like any command's.
-- **Programs with windows** run on a virtual screen on the server (Xvfb). Fenestra shows that screen in a window as a
-  stream of pictures and sends your clicks, scrolls and keys back with xdotool. This is the one place where something
-  is drawn on the server rather than by Fenestra, because Windows programs only know how to draw themselves, and it
-  feels slower than the rest of the desktop. Closing the window ends the program.
+- **Programs with windows** fill their own Fenestra window, with their title in its title bar. They run on a virtual
+  screen on the server (Xvfb), and Fenestra streams just the program's window at your screen's full sharpness and
+  sends your clicks, scrolls and keys back with xdotool. The window fits the program, and the program follows when
+  you resize or maximize it. This is one of the two places where something is drawn on the server rather than by
+  Fenestra, because Windows programs only know how to draw themselves, so it feels slower than the rest of the
+  desktop. Closing the window ends the program.
 - **Nothing is installed without asking.** If Wine, Xvfb, ffmpeg or xdotool is missing, Fenestra shows what it would
-  install (about 1 GB) and runs `apt-get` in Terminal when you press Install, so you see every step and type your own
-  password. 32-bit programs also need Wine's 32-bit support, which Fenestra offers to add.
+  install (about 800 MB) and runs `apt-get` in Terminal when you press Install, so you see every step and type your
+  own password. 32-bit programs also need Wine's 32-bit support, which Fenestra offers to add.
 - Many programs work under Wine and many don't; [WineHQ's app database](https://appdb.winehq.org/) is the place to
   check one.
+
+### Web apps and admin panels
+The Web apps app finds the sites and panels on your server by itself: nginx's sites, Cloudflare Tunnel's routes,
+Docker's published ports, and any other port that answers like a web server. It reads configuration only, never a
+tunnel's credentials file or a password.
+
+- **They open inside Fenestra** in a page viewer that runs on the server (WebKit, streamed like a Windows program), so
+  it can reach apps that only listen on the server. Sites open at their usual address, so links and sign-ins work as
+  in a browser; panels on a local port can use their own self-signed certificate.
+- **Sign in once.** The viewer keeps sign-ins (cookies) in a private folder in your home on the server
+  (`~/.local/share/fenestra/web`), so the next visit is already signed in, even after restarting Fenestra. It never
+  saves or types a password, and nothing on the server's side changes: every app keeps its own login. The last page
+  of each app, such as a panel's private address, is remembered in your computer's secret store.
+- **Open in your browser** opens the app's public address, or for an app that only listens on the server, forwards
+  its port to your computer over the SSH connection, like `ssh -L`. Your browser then keeps its own sign-ins.
+- The viewer needs `python3-gi` and WebKitGTK on the server (about 150 MB); Fenestra offers to install them in
+  Terminal the same way.
 
 ## Claude on your server
 
@@ -211,6 +230,9 @@ Add an OpenAI API key in Settings > AI assistant, then press the mic or **Ctrl+S
 - **SSH keys first.** Key sign-in is the default; password sign-in is there for servers that need it.
 - **Admin tasks ask first.** Fenestra tries `sudo -n`; if sudo wants a password, an administrator prompt asks for it, checks it with `sudo -v`, and keeps it in memory only, never on disk. Root needs no prompt.
 - **Claude asks too.** Every command, file write and service change from the Claude app or the assistant waits for your Allow. Your API keys live in your computer's secret store or in memory.
+- **Pages and programs stay on the server.** Web apps and Windows programs run on the server's own virtual screen.
+  Their pictures come over SSH, sign-ins for web apps stay in a folder only your user can read, and typed text goes
+  to the program on standard input, never on a command line.
 - **Voice stays on your computer.** The microphone is only on while you talk; audio goes to OpenAI to be written down and is never saved or sent to your server.
 - **Careful deletes.** Fenestra refuses to delete `/`, `/etc`, `/usr` and the other folders the system needs, and every delete asks first.
 - **No shell tricks.** Paths are quoted before they reach a command, service names are checked, and files move over SFTP.
@@ -234,6 +256,7 @@ Add an OpenAI API key in Settings > AI assistant, then press the mic or **Ctrl+S
 | F2, Delete, Shift+Delete, Ctrl+C/X/V, Ctrl+A | Rename, move to the Recycle Bin, delete for good, copy, cut, paste, select all (File Explorer) |
 | Arrows, Home, End, Backspace, Alt+Up | Move through files, go back, go up a folder (File Explorer) |
 | Ctrl+S, Ctrl+O, Ctrl+N, F5, Ctrl+Plus/Minus/0 | Save, open, new window, time and date, zoom (Notepad) |
+| Ctrl+V (Cmd+V on a Mac) | Paste from your computer into a Windows program or a web app |
 
 Drag a window to the top edge to maximize it, or to the left or right edge to fill that half. Hover the maximize
 button for more layouts.
@@ -266,7 +289,8 @@ The icons, wallpapers and README diagrams are made by `tools/make_art.py` and `t
 
 ```
 crates/fenestra-core   The engine: SSH, SFTP, shells, host keys, parsers, terminal state, archives, the
-                       Recycle Bin, apt, Wine sessions, the Claude agent and the Claude Code protocol. No UI code.
+                       Recycle Bin, apt, Wine, streamed screens, web app discovery, port forwarding, the Claude
+                       agent and the Claude Code protocol. No UI code.
 crates/fenestra-app    The GPUI desktop: sign-in, windows, taskbar, Start and the apps.
 tools/                 Scripts that draw the art, and a Claude Code stand-in for tests.
 ```

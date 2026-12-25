@@ -59,18 +59,40 @@ stops when the person pauses. The samples become a WAV in memory and go to OpenA
 key from the secret store. Replies and approval questions go to the speech endpoint and play through `rodio`. Audio
 is never written to disk and never sent to the server.
 
-### Windows programs
+### Streamed screens
+
+Windows programs and web pages only know how to draw themselves, so `stream` runs them on a virtual screen on the
+server. One shell script, started with `Session::spawn`, starts Xvfb on a free display and the program, then keeps
+the program's main window at the top left, moves new dialogs into the middle and menus inside the window, and
+streams only that window as JPEG pictures through ffmpeg on standard output. When the window's size changes, ffmpeg
+restarts at the new size. Standard error carries `@fen size`, `@fen title`, `@fen url` and `@fen progress` lines.
+Standard input takes one command a line (`mousemove`, `mousedown`, `key ctrl+c`, `type …`, `size W H`, `nav URL`,
+`back`); the script runs only the commands it knows, key names are checked first, and typed text goes to xdotool on
+its standard input so it never appears in the process list. When the program ends, or the app closes standard input,
+the script stops everything it started on that display. `Frames` cuts the stream into whole pictures by walking JPEG
+markers, drops one cut short by a restart, and keeps only the newest when a slow link falls behind.
+
+The app's `RemoteScreen` draws each picture at its real size: the screen runs at the display's scale (Wine's DPI and
+GTK's scale follow it), so on a Retina display there are two pixels per point and nothing is stretched. A Windows
+program picks its own size and the window fits it; once the person resizes the window, the program follows.
 
 `wine` reads an `.exe` file's header (over `od`, as hex) to tell a console program from one with windows, and 64-bit
-from 32-bit, and checks the server for Wine, Xvfb, ffmpeg and xdotool. A console program becomes a Terminal command,
-so its text is drawn by the app. A program with windows gets one shell script, started with `Session::spawn`: it starts
-Xvfb on a free display, runs the program in Wine's virtual desktop there, and streams the screen as JPEG pictures
-through ffmpeg on standard output, while it reads input lines (`mousemove`, `mousedown`, `key ctrl+c`, `type …`) on
-standard input and hands them to xdotool. Key names are checked before they reach the shell and typed text stays one
-quoted argument. When the program ends, or the app closes standard input, the script stops everything it started on
-that display. `Frames` cuts the stream into whole pictures by walking JPEG markers, and keeps only the newest when a
-slow link falls behind. This is the only place where pixels come from the server; `install_command` is only ever run in
-Terminal after the person presses Install.
+from 32-bit. A console program becomes a Terminal command instead, so its text is drawn by the app.
+
+### Web apps
+
+`webapps` finds what a server serves with one read-only command: listening ports from `/proc/net/tcp`, nginx's
+`server` blocks (names, ports, TLS, `proxy_pass` targets and admin locations such as `/phpmyadmin/`), Cloudflare
+Tunnel's `ingress` routes from its config (never its credentials file) and Docker's published ports. A second
+command asks each port and each site name for its page title with curl on the server itself, reaching named sites
+through the server's own nginx with `--resolve`, so nothing goes out to the internet. `build` merges the two into
+one list, admin panels first.
+
+Pages open in `web_viewer.py`, a small WebKitGTK window written to a temporary folder by the screen script. It keeps
+cookies in `~/.local/share/fenestra/web` (mode 700), accepts self-signed certificates only for the server's own
+addresses, cancels downloads, and has no password store. Its commands arrive on a named pipe. `Session::forward`
+opens a local port that tunnels to a port on the server over `direct-tcpip`, for opening an app in the person's own
+browser.
 
 ### Commands
 

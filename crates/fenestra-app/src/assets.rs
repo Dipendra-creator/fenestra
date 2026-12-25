@@ -278,6 +278,8 @@ bundled! {
     "personalize" => "../assets/icons/personalize.png",
     "photos" => "../assets/icons/photos.png",
     "run" => "../assets/icons/run.png",
+    "web" => "../assets/icons/web.png",
+    "panel" => "../assets/icons/panel.png",
     "server" => "../assets/icons/server.png",
     "settings" => "../assets/icons/settings.png",
     "system" => "../assets/icons/system.png",

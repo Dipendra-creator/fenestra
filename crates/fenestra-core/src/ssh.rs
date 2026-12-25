@@ -545,6 +545,48 @@ impl Session {
         })
     }
 
+    /// Makes a port on the server reachable on this computer, like
+    /// `ssh -L`: connections to the returned local port (on 127.0.0.1 only)
+    /// go through this SSH connection to `host:port` as the server sees it.
+    /// Tries the same port number first, so a browser's saved sign-ins for
+    /// it keep working between runs. Stops when the [`Forward`] is dropped.
+    pub async fn forward(&self, host: &str, port: u16) -> anyhow::Result<Forward> {
+        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(l) => l,
+            Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?,
+        };
+        let local = listener.local_addr()?.port();
+        let session = self.clone();
+        let host = host.to_string();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, peer)) = listener.accept().await {
+                let session = session.clone();
+                let host = host.clone();
+                tokio::spawn(async move {
+                    let Ok(channel) = session
+                        .inner
+                        .handle
+                        .channel_open_direct_tcpip(
+                            host,
+                            port as u32,
+                            "127.0.0.1",
+                            peer.port() as u32,
+                        )
+                        .await
+                    else {
+                        return;
+                    };
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+                });
+            }
+        });
+        Ok(Forward {
+            port: local,
+            task: task.abort_handle(),
+        })
+    }
+
     async fn sftp(&self) -> anyhow::Result<&SftpSession> {
         self.inner
             .sftp
@@ -881,6 +923,18 @@ pub enum ProcessEvent {
     Stderr(Vec<u8>),
     Exited(Option<u32>),
     Closed,
+}
+
+/// A port on the server, reachable on this computer. See [`Session::forward`].
+pub struct Forward {
+    pub port: u16,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// A running command started with [`Session::spawn`].

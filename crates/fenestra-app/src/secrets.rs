@@ -100,3 +100,19 @@ pub fn masked(key: &str) -> String {
     let head: String = key.chars().take(7).collect();
     format!("{head}…{tail}")
 }
+
+/// Other small secrets kept only in the system's secret store, such as the
+/// last page of each web app (a panel's address can be private). Returns
+/// None when there's nothing saved or no store.
+pub fn get_named(account: &str) -> Option<String> {
+    keyring::Entry::new(SERVICE, account)
+        .ok()?
+        .get_password()
+        .ok()
+}
+
+pub fn set_named(account: &str, value: &str) -> bool {
+    keyring::Entry::new(SERVICE, account)
+        .ok()
+        .is_some_and(|e| e.set_password(value).is_ok())
+}

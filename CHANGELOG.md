@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Web apps: a new app that finds the sites and admin panels on your server by itself, from nginx's sites, Cloudflare Tunnel's routes, Docker's published ports and every port that answers like a web server. Admin panels are listed first.
+- Each one opens inside Fenestra in a page viewer that runs on the server, so it reaches apps that only listen there. After you sign in once, the viewer keeps that sign-in in a private folder in your home on the server, so the next visit (even after restarting Fenestra) is already signed in. It never stores or types a password. The last page of each app, such as a panel's own address, is remembered in your computer's secret store.
+- Open in your browser: opens an app's public address, or forwards its port over the SSH connection when it only listens on the server.
+- Windows programs now fill their own Fenestra window: no Wine desktop or taskbar, the program's title in the title bar, the window sized to the program, and the program resizing with the window. They are streamed at your screen's full sharpness (Retina included), at 15 pictures a second, and dialogs open in the middle. Ctrl+V (Cmd+V on a Mac) pastes from your computer into programs and pages.
+- Typed text no longer shows up in the server's process list, and the screen script accepts only the input commands it knows.
+
 ## 0.5.0
 
 - Windows programs: open an `.exe` in File Explorer and Fenestra runs it with Wine on the server. Console programs run in Terminal, drawn by Fenestra like any command. Programs with windows run on a screen on the server, and Fenestra shows that screen as pictures and sends your clicks and keys back; this is the one place where something is drawn on the server, because Windows programs only draw themselves. If Wine isn't there, Fenestra says what it would install and installs it in Terminal only when you press Install. 32-bit programs need Wine's 32-bit support, which Fenestra offers to add.
